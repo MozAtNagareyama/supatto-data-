@@ -7,6 +7,8 @@ import re
 import urllib.request
 from pathlib import Path
 from enecho_fuel import fetch_enecho_fuel
+from estat_retail import fetch_estat_retail
+from tokyo_market_weekly import fetch_tokyo_market_weekly, market_label_for_region
 
 JST = dt.timezone(dt.timedelta(hours=9))
 BOJ_FX_RECENT_URL = "https://www.boj.or.jp/statistics/market/forex/fxdaily/index.htm"
@@ -218,7 +220,16 @@ def main() -> None:
         print("ESTAT_RETAIL skipped:", exc)
     if retail_as_of and retail_by_region:
         sources_as_of["retailStats"] = retail_as_of
-        
+
+    market_as_of = None
+    market_weekly = {}
+    try:
+        market_as_of, market_weekly = fetch_tokyo_market_weekly()
+    except Exception as exc:
+        print("TOKYO_MKT skipped:", exc)
+    if market_as_of and market_weekly:
+        sources_as_of["produceWeekly"] = market_as_of
+    
     meta = {
         "schemaVersion": "1.3",
         "generatedAt": now.isoformat(timespec="seconds"),
@@ -243,10 +254,8 @@ def main() -> None:
         for item_id, category, has_daily in ITEMS:
             if item_id in region_fuel:
                 items_payload[item_id] = region_fuel[item_id]
-
             elif item_id in region_retail:
                 items_payload[item_id] = region_retail[item_id]
-
             elif item_id in prev_items:
                 items_payload[item_id] = prev_items[item_id]
             else:
@@ -261,12 +270,16 @@ def main() -> None:
                     "asOf": today,
                 }
 
+        for item_id, weekly_patch in market_weekly.items():
+            if item_id in items_payload:
+                items_payload[item_id].update(weekly_patch)
+
         region_doc = {
             "regionCode": code,
             "regionLabel": label,
             "areaMapping": {
                 "fuel": label,
-                "produceMarket": MARKET_BY_PREF[code],
+                "produceMarket": market_label_for_region(code),
             },
             "items": items_payload,
         }
@@ -277,3 +290,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
