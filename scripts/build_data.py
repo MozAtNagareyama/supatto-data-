@@ -7,8 +7,6 @@ import re
 import urllib.request
 from pathlib import Path
 from enecho_fuel import fetch_enecho_fuel
-from estat_retail import fetch_estat_retail
-
 
 JST = dt.timezone(dt.timedelta(hours=9))
 BOJ_FX_RECENT_URL = "https://www.boj.or.jp/statistics/market/forex/fxdaily/index.htm"
@@ -221,12 +219,6 @@ def main() -> None:
     if retail_as_of and retail_by_region:
         sources_as_of["retailStats"] = retail_as_of
         
-    try:
-        from probe_maff import probe_maff_via_estat
-        probe_maff_via_estat()
-    except Exception as exc:
-        print("MAFF_ESTAT skipped:", exc)
-
     meta = {
         "schemaVersion": "1.3",
         "generatedAt": now.isoformat(timespec="seconds"),
