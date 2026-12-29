@@ -8,7 +8,6 @@ import urllib.request
 from pathlib import Path
 from enecho_fuel import fetch_enecho_fuel
 from estat_retail import fetch_estat_retail
-from estat_junbetsu import probe_estat_junbetsu
 
 
 JST = dt.timezone(dt.timedelta(hours=9))
@@ -221,11 +220,6 @@ def main() -> None:
         print("ESTAT_RETAIL skipped:", exc)
     if retail_as_of and retail_by_region:
         sources_as_of["retailStats"] = retail_as_of
-
-    try:
-        probe_estat_junbetsu()
-    except Exception as exc:
-        print("ESTAT_JUN skipped:", exc)
 
     meta = {
         "schemaVersion": "1.3",
