@@ -8,6 +8,7 @@ import urllib.request
 from pathlib import Path
 
 JST = dt.timezone(dt.timedelta(hours=9))
+BOJ_FX_RECENT_URL = "https://www.boj.or.jp/statistics/market/forex/fxdaily/index.htm"
 BOJ_FX_DAILY_URL = "https://www.stat-search.boj.or.jp/ssi/mtshtml/fm08_d_1.html"
 
 PREFECTURES = [
@@ -100,25 +101,17 @@ def load_json_or_none(path: Path):
     except Exception:
         return None
 
-def fetch_boj_fx_usd_jpy() -> dict | None:
-    req = urllib.request.Request(
-        BOJ_FX_DAILY_URL,
-        headers={"User-Agent": "SupattoDataBuilder/1.3 (+https://github.com)"},
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        raw = resp.read()
-    text = None
-    for enc in ("cp932", "shift_jis", "utf-8"):
+def decode_html(raw: bytes) -> str:
+    for enc in ("utf-8", "cp932", "shift_jis"):
         try:
-            text = raw.decode(enc)
-            break
+            return raw.decode(enc)
         except UnicodeDecodeError:
             continue
-    if not text:
-        return None
+    return raw.decode("utf-8", errors="ignore")
 
+def parse_fx_rows(text: str) -> list[tuple[str, float]]:
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, flags=re.IGNORECASE | re.DOTALL)
-    series = []
+    by_date: dict[str, float] = {}
     for row in rows:
         cells = [
             html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
@@ -126,29 +119,44 @@ def fetch_boj_fx_usd_jpy() -> dict | None:
         ]
         if len(cells) < 2:
             continue
-        if not re.fullmatch(r"\d{4}/\d{2}/\d{2}", cells[0]):
+        m = re.fullmatch(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", cells[0])
+        if not m:
             continue
-        val_str = cells[1].replace(",", "")
+        iso = f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+        nums = []
+        for cell in cells[1:]:
+            cleaned = cell.replace(",", "")
+            if re.fullmatch(r"\d{2,3}(?:\.\d+)?", cleaned):
+                val = float(cleaned)
+                if 50.0 <= val <= 300.0:
+                    nums.append(val)
+        if nums:
+            by_date[iso] = nums[1] if len(nums) >= 2 else nums[0]
+    return sorted(by_date.items())
+
+def fetch_boj_fx_usd_jpy() -> dict | None:
+    headers = {"User-Agent": "SupattoDataBuilder/1.3 (+https://github.com)"}
+    for source_name, url in (("boj_fxdaily", BOJ_FX_RECENT_URL), ("FM08'FXERD04", BOJ_FX_DAILY_URL)):
         try:
-            rate = float(val_str)
-        except ValueError:
-            continue
-        series.append((cells[0].replace("/", "-"), rate))
-
-    if len(series) < 5:
-        return None
-
-    latest_date, latest_rate = series[-1]
-    avg5 = sum(r for _, r in series[-5:]) / 5.0
-    change_pct = clamp_forecast_pct(((latest_rate - avg5) / avg5) * 100.0)
-    return {
-        "seriesCode": "FM08'FXERD04",
-        "rate": round(latest_rate, 2),
-        "avg5d": round(avg5, 2),
-        "change5dPct": change_pct,
-        "trend": fx_trend_from_pct(change_pct),
-        "asOf": latest_date,
-    }
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                series = parse_fx_rows(decode_html(resp.read()))
+            print(f"BOJ source {source_name}: {len(series)} rows")
+            if len(series) >= 5:
+                latest_date, latest_rate = series[-1]
+                avg5 = sum(r for _, r in series[-5:]) / 5.0
+                change_pct = clamp_forecast_pct(((latest_rate - avg5) / avg5) * 100.0)
+                return {
+                    "seriesCode": source_name,
+                    "rate": round(latest_rate, 2),
+                    "avg5d": round(avg5, 2),
+                    "change5dPct": change_pct,
+                    "trend": fx_trend_from_pct(change_pct),
+                    "asOf": latest_date,
+                }
+        except Exception as exc:
+            print(f"BOJ source {source_name} error: {exc}")
+    return None
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -178,17 +186,12 @@ def main() -> None:
         "fxDaily": today,
     }))
 
-    fx_data = None
-    try:
-        fx_data = fetch_boj_fx_usd_jpy()
-    except Exception as exc:
-        print(f"BOJ FX fetch skipped (fallback to previous): {exc}")
-
+    fx_data = fetch_boj_fx_usd_jpy()
     if fx_data is not None:
         sources_as_of["fxDaily"] = fx_data["asOf"]
     else:
         fx_data = prev_meta.get("fxUsdJpy", {
-            "seriesCode": "FM08'FXERD04",
+            "seriesCode": "boj_fxdaily",
             "rate": None,
             "avg5d": None,
             "change5dPct": 0.0,
