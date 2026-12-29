@@ -8,6 +8,7 @@ import urllib.request
 from pathlib import Path
 from enecho_fuel import fetch_enecho_fuel
 from maff_veg_weekly import fetch_maff_veg_weekly
+from estat_retail import fetch_estat_retail
 
 
 JST = dt.timezone(dt.timedelta(hours=9))
