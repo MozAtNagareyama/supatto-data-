@@ -6,13 +6,63 @@ import os
 import re
 import urllib.request
 from pathlib import Path
+
 from enecho_fuel import fetch_enecho_fuel
 from estat_retail import fetch_estat_retail
-from tokyo_market_weekly import fetch_tokyo_market_weekly, market_label_for_region
+from tokyo_market_weekly import fetch_tokyo_weekly
 
+KANTO_REGION_CODES = {"08", "09", "10", "11", "12", "13", "14"}
 JST = dt.timezone(dt.timedelta(hours=9))
 BOJ_FX_RECENT_URL = "https://www.boj.or.jp/statistics/market/forex/fxdaily/index.htm"
 BOJ_FX_DAILY_URL = "https://www.stat-search.boj.or.jp/ssi/mtshtml/fm08_d_1.html"
+
+
+def produce_market_label(region_code: str) -> str:
+    if region_code in KANTO_REGION_CODES:
+        return "東京（大田・豊洲）"
+    return "全国指標（東京・大田／豊洲）"
+
+
+def load_tokyo_weekly_safe() -> dict | None:
+    try:
+        data = fetch_tokyo_weekly()
+        if data.get("items"):
+            return data
+    except Exception as exc:
+        print(f"[WARN] tokyo_market_weekly failed, keeping previous values: {exc}")
+    return None
+
+
+def apply_tokyo_weekly_overlay(
+    region_payload: dict,
+    weekly: dict | None,
+    prev_region_payload: dict | None = None,
+) -> None:
+    region_code = str(region_payload["regionCode"]).zfill(2)
+    region_payload.setdefault("areaMapping", {})["produceMarket"] = produce_market_label(
+        region_code
+    )
+
+    weekly_items = (weekly or {}).get("items", {})
+    prev_items = (prev_region_payload or {}).get("items", {})
+    items_obj = region_payload.get("items")
+    iterable = items_obj.values() if isinstance(items_obj, dict) else (items_obj or [])
+
+    for item in iterable:
+        if not isinstance(item, dict):
+            continue
+        item_id = item.get("id") or item.get("itemId")
+        if item_id in weekly_items:
+            w = weekly_items[item_id]
+            item["trend"] = w["trend"]
+            item["forecastPct"] = w["forecastPct"]
+            item["arrivalSurge"] = w["arrivalSurge"]
+            item["weeklyAsOf"] = w["asOf"]
+        elif item_id in prev_items and isinstance(prev_items[item_id], dict):
+            prev_item = prev_items[item_id]
+            for key in ("trend", "forecastPct", "arrivalSurge", "weeklyAsOf"):
+                if key in prev_item:
+                    item[key] = prev_item[key]
 
 PREFECTURES = [
     ("00", "全国"),
@@ -85,6 +135,7 @@ ITEMS = [
 def clamp_forecast_pct(pct: float) -> float:
     return round(max(-25.0, min(25.0, pct)), 2)
 
+
 def fx_trend_from_pct(pct: float) -> str:
     if pct >= 1.0:
         return "up"
@@ -96,6 +147,7 @@ def fx_trend_from_pct(pct: float) -> str:
         return "down_slight"
     return "flat"
 
+
 def load_json_or_none(path: Path):
     if not path.exists():
         return None
@@ -103,6 +155,7 @@ def load_json_or_none(path: Path):
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
 
 def decode_html(raw: bytes) -> str:
     for enc in ("utf-8", "cp932", "shift_jis"):
@@ -112,13 +165,18 @@ def decode_html(raw: bytes) -> str:
             continue
     return raw.decode("utf-8", errors="ignore")
 
+
 def parse_fx_rows(text: str) -> list[tuple[str, float]]:
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, flags=re.IGNORECASE | re.DOTALL)
     by_date: dict[str, float] = {}
     for row in rows:
         cells = [
             html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
-            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, flags=re.IGNORECASE | re.DOTALL)
+            for c in re.findall(
+                r"<t[dh][^>]*>(.*?)</t[dh]>",
+                row,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
         ]
         if len(cells) < 2:
             continue
@@ -137,9 +195,14 @@ def parse_fx_rows(text: str) -> list[tuple[str, float]]:
             by_date[iso] = nums[1] if len(nums) >= 2 else nums[0]
     return sorted(by_date.items())
 
+
 def fetch_boj_fx_usd_jpy() -> dict | None:
     headers = {"User-Agent": "SupattoDataBuilder/1.3 (+https://github.com)"}
-    for source_name, url in (("boj_fxdaily", BOJ_FX_RECENT_URL), ("FM08'FXERD04", BOJ_FX_DAILY_URL)):
+    sources = (
+        ("boj_fxdaily", BOJ_FX_RECENT_URL),
+        ("FM08'FXERD04", BOJ_FX_DAILY_URL),
+    )
+    for source_name, url in sources:
         try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=20) as resp:
@@ -177,31 +240,39 @@ def main() -> None:
     has_estat_key = bool(os.environ.get("ESTAT_APP_ID"))
 
     prev_meta = load_json_or_none(prev_dir / "meta.json") or {}
-    sources_as_of = dict(prev_meta.get("sourcesAsOf", {
-        "produceDaily": today,
-        "meatDaily": today,
-        "poultryEggDaily": today,
-        "vegetableWeekly": today,
-        "riceWeekly": today,
-        "fuelWeekly": today,
-        "retailStats": today[:7],
-        "householdSurvey": today[:7],
-        "fxDaily": today,
-    }))
+    sources_as_of = dict(
+        prev_meta.get(
+            "sourcesAsOf",
+            {
+                "produceDaily": today,
+                "meatDaily": today,
+                "poultryEggDaily": today,
+                "vegetableWeekly": today,
+                "riceWeekly": today,
+                "fuelWeekly": today,
+                "retailStats": today[:7],
+                "householdSurvey": today[:7],
+                "fxDaily": today,
+            },
+        )
+    )
 
     fx_data = fetch_boj_fx_usd_jpy()
     if fx_data is not None:
         sources_as_of["fxDaily"] = fx_data["asOf"]
     else:
-        fx_data = prev_meta.get("fxUsdJpy", {
-            "seriesCode": "boj_fxdaily",
-            "rate": None,
-            "avg5d": None,
-            "change5dPct": 0.0,
-            "trend": "flat",
-            "asOf": today,
-        })
-        
+        fx_data = prev_meta.get(
+            "fxUsdJpy",
+            {
+                "seriesCode": "boj_fxdaily",
+                "rate": None,
+                "avg5d": None,
+                "change5dPct": 0.0,
+                "trend": "flat",
+                "asOf": today,
+            },
+        )
+
     pref_codes = {label: code for code, label in PREFECTURES}
     fuel_as_of = None
     fuel_by_region = {}
@@ -221,15 +292,10 @@ def main() -> None:
     if retail_as_of and retail_by_region:
         sources_as_of["retailStats"] = retail_as_of
 
-    market_as_of = None
-    market_weekly = {}
-    try:
-        market_as_of, market_weekly = fetch_tokyo_market_weekly()
-    except Exception as exc:
-        print("TOKYO_MKT skipped:", exc)
-    if market_as_of and market_weekly:
-        sources_as_of["produceWeekly"] = market_as_of
-    
+    weekly_data = load_tokyo_weekly_safe()
+    if weekly_data and weekly_data.get("asOf"):
+        sources_as_of["produceWeekly"] = weekly_data["asOf"]
+
     meta = {
         "schemaVersion": "1.3",
         "generatedAt": now.isoformat(timespec="seconds"),
@@ -253,13 +319,13 @@ def main() -> None:
         items_payload = {}
         for item_id, category, has_daily in ITEMS:
             if item_id in region_fuel:
-                items_payload[item_id] = region_fuel[item_id]
+                entry = dict(region_fuel[item_id])
             elif item_id in region_retail:
-                items_payload[item_id] = region_retail[item_id]
+                entry = dict(region_retail[item_id])
             elif item_id in prev_items:
-                items_payload[item_id] = prev_items[item_id]
+                entry = dict(prev_items[item_id])
             else:
-                items_payload[item_id] = {
+                entry = {
                     "category": category,
                     "hasDaily": has_daily,
                     "priceYen": None,
@@ -269,25 +335,25 @@ def main() -> None:
                     "arrivalSurge": False,
                     "asOf": today,
                 }
-
-        for item_id, weekly_patch in market_weekly.items():
-            if item_id in items_payload:
-                items_payload[item_id].update(weekly_patch)
+            entry.setdefault("id", item_id)
+            items_payload[item_id] = entry
 
         region_doc = {
             "regionCode": code,
             "regionLabel": label,
             "areaMapping": {
                 "fuel": label,
-                "produceMarket": market_label_for_region(code),
+                "produceMarket": produce_market_label(code),
             },
             "items": items_payload,
         }
+        apply_tokyo_weekly_overlay(region_doc, weekly_data, prev_region)
+
         (regions_out / f"{code}.json").write_text(
             json.dumps(region_doc, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
 
+
 if __name__ == "__main__":
     main()
-
