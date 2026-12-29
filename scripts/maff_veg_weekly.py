@@ -5,6 +5,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import subprocess
 
 MAFF_VEG_PAGE = (
     "https://"
@@ -166,21 +167,34 @@ def parse_veg_rows(
             }
     return parsed
 
-def fetch_maff_veg_weekly() -> tuple[str | None, dict[str, dict]]:
-    hdr = {
-        "User-Agent": (
-            "Mozilla/5.0 (X11; Linux x86_64) "
+def http_get_bytes(url: str, referer: str) -> bytes:
+    cmd = [
+        "curl",
+        "-fsSL",
+        "--max-time",
+        "25",
+        "-H",
+        (
+            "User-Agent: Mozilla/5.0 (X11; Linux x86_64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/131.0.0.0 Safari/537.36"
         ),
-        "Accept": "*/*",
-        "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",
-        "Referer": MAFF_VEG_PAGE,
-    }
-    req = urllib.request.Request(MAFF_VEG_PAGE, headers=hdr)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        page = resp.read().decode("utf-8", errors="ignore")
+        "-H",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "-H",
+        "Accept-Language: ja,en-US;q=0.9,en;q=0.8",
+        "-H",
+        "Referer: " + referer,
+        url,
+    ]
+    res = subprocess.run(cmd, capture_output=True, check=True)
+    return res.stdout
 
+def fetch_maff_veg_weekly() -> tuple[str | None, dict[str, dict]]:
+    page = http_get_bytes(MAFF_VEG_PAGE, MAFF_VEG_PAGE).decode(
+        "utf-8",
+        errors="ignore",
+    )
     found = re.findall(
         r'href=["\']([^"\']*\.xlsx)["\']',
         page,
@@ -192,13 +206,9 @@ def fetch_maff_veg_weekly() -> tuple[str | None, dict[str, dict]]:
 
     xlsx_url = urllib.parse.urljoin(MAFF_VEG_PAGE, found[0])
     print("MAFF_VEG target:", xlsx_url)
-    with urllib.request.urlopen(
-        urllib.request.Request(xlsx_url, headers=hdr),
-        timeout=20,
-    ) as r:
-        data = r.read()
+    data = http_get_bytes(xlsx_url, MAFF_VEG_PAGE)
     if data[:2] != b"PK":
-        print("MAFF_VEG non-zip:", xlsx_url, r.status, len(data))
+        print("MAFF_VEG non-zip:", xlsx_url, len(data))
         return None, {}
 
     sheets = read_all_sheets(data)
