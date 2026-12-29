@@ -203,24 +203,23 @@ def _extract_index_pair(line: str, *, price_before_volume: bool) -> tuple[float,
     cleaned = line.replace(",", "")
     nums = [float(tok) for tok in NUM_TOKEN_RE.findall(cleaned)]
     if price_before_volume:
-        candidates = [v for v in nums if 20.0 <= v <= 400.0]
-        if len(candidates) < 2:
-            return None
-        return (candidates[-2], candidates[-1])
+        cands = [v for v in nums if 20.0 <= v <= 400.0]
+        return (cands[-2], cands[-1]) if len(cands) >= 2 else None
 
-    # 水産: [取扱数量(小数), 数量前週比, 数量前年比, 高値, 中値, 安値, 価格前週比, 価格前年比, ...]
-    # サイズ表記（200-250g, 7-10入 など）を除外するため先頭8トークン前後から拾う
-    head = [v for v in nums if v < 100000]
-    if len(head) < 7:
-        return None
-    vol_idx = head[1]
-    # 高値・中値・安値（通常300円/kg超）の直後に並ぶ指数ペアを探す
-    price_pos = max((i for i, v in enumerate(head[:7]) if v >= 300.0), default=4)
-    tail_idx = [v for v in head[price_pos + 1 :] if 20.0 <= v <= 400.0]
-    if not tail_idx:
-        return None
-    price_idx = tail_idx[0]
-    if not (20.0 <= vol_idx <= 400.0):
+    vol_idx: float | None = None
+    for i in range(len(nums) - 1):
+        if "." in str(nums[i]) and nums[i] < 300.0 and 20.0 <= nums[i + 1] <= 400.0:
+            vol_idx = nums[i + 1]
+            break
+
+    price_idx: float | None = None
+    big_positions = [i for i, v in enumerate(nums) if v >= 400.0]
+    if big_positions:
+        after = [v for v in nums[big_positions[-1] + 1 :] if 20.0 <= v <= 400.0]
+        if after:
+            price_idx = after[0]
+
+    if vol_idx is None or price_idx is None:
         return None
     return (price_idx, vol_idx)
 
