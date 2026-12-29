@@ -115,18 +115,30 @@ def _extract_links(index_html: str) -> list[LinkCandidate]:
     return unique
 
 
+WEEK_FROM_TEXT_RE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*週")
+WEEK_FROM_URL_RE = re.compile(r"(20\d{2})(\d{2})(\d)(?!\d)")
+MONTH_DAY_RE = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+
+
 def _sort_key_for_link(link: LinkCandidate) -> tuple[int, int, str]:
     m_url = DATE_FROM_URL_RE.search(link.href)
     if m_url:
         ymd = int(f"{m_url.group(1)}{m_url.group(2)}{m_url.group(3)}")
-        return (1, ymd, link.href)
+        return (2, ymd, link.href)
+    m_wtxt = WEEK_FROM_TEXT_RE.search(link.text)
+    if m_wtxt:
+        ymw = int(m_wtxt.group(1)) * 10000 + int(m_wtxt.group(2)) * 100 + int(m_wtxt.group(3))
+        return (2, ymw, link.href)
+    m_wurl = WEEK_FROM_URL_RE.search(link.href)
+    if m_wurl:
+        ymw = int(m_wurl.group(1)) * 10000 + int(m_wurl.group(2)) * 100 + int(m_wurl.group(3))
+        return (2, ymw, link.href)
     m_txt = DATE_FROM_TEXT_RE.search(link.text)
     if m_txt:
         year = _parse_era_year(m_txt.group(1), m_txt.group(2), m_txt.group(3))
         ymd = year * 10000 + int(m_txt.group(4)) * 100 + int(m_txt.group(5))
         return (1, ymd, link.href)
     return (0, 0, link.href)
-
 
 def pick_latest_pdf_url(index_url: str, *, prefer_simple: bool) -> tuple[str, str]:
     html = _http_get(index_url).decode("utf-8", errors="replace")
@@ -157,7 +169,6 @@ def pdf_bytes_to_layout_text(pdf_bytes: bytes) -> str:
         )
     return unicodedata.normalize("NFKC", proc.stdout.decode("utf-8", errors="replace"))
 
-
 def infer_as_of(text: str, pdf_url: str) -> str | None:
     dates: list[str] = []
     for m in DATE_FROM_TEXT_RE.finditer(text):
@@ -168,24 +179,21 @@ def infer_as_of(text: str, pdf_url: str) -> str | None:
             dates.append(f"{year:04d}-{month:02d}-{day:02d}")
     if dates:
         return max(dates)
+    m_week = WEEK_FROM_TEXT_RE.search(text)
+    if m_week:
+        year = int(m_week.group(1))
+        md_list = [
+            f"{year:04d}-{int(md.group(1)):02d}-{int(md.group(2)):02d}"
+            for md in MONTH_DAY_RE.finditer(text[:300])
+            if 1 <= int(md.group(1)) <= 12 and 1 <= int(md.group(2)) <= 31
+        ]
+        if md_list:
+            return max(md_list)
     m_url = DATE_FROM_URL_RE.search(pdf_url)
     if m_url:
         return f"{m_url.group(1)}-{m_url.group(2)}-{m_url.group(3)}"
     return None
-
-def index_to_trend(price_index: float) -> str:
-    diff = price_index - 100.0
-    if diff <= -5.0:
-        return "down"
-    if diff <= -1.5:
-        return "down_slight"
-    if diff < 1.5:
-        return "flat"
-    if diff < 5.0:
-        return "up_slight"
-    return "up"
-
-
+    
 def clamp_forecast_pct(price_index: float) -> float:
     diff = round(price_index - 100.0, 1)
     return max(-FORECAST_CLAMP_PCT, min(FORECAST_CLAMP_PCT, diff))
@@ -215,28 +223,34 @@ def parse_category_table(
 
     for item_id, aliases in patterns.items():
         matched_line: str | None = None
-        for ln in lines:
+        for idx, ln in enumerate(lines):
             compact = re.sub(r"\s+", "", ln)
-            if any(alias in compact for alias in aliases):
-                pair = _extract_index_pair(ln, price_before_volume=price_before_volume)
-                if pair is not None:
-                    matched_line = ln
-                    price_idx, vol_idx = pair
-                    results[item_id] = {
-                        "trend": index_to_trend(price_idx),
-                        "forecastPct": clamp_forecast_pct(price_idx),
-                        "arrivalSurge": vol_idx >= ARRIVAL_SURGE_INDEX,
-                        "priceIndex": round(price_idx, 1),
-                        "volumeIndex": round(vol_idx, 1),
-                        "asOf": as_of,
-                        "sourceUrl": source_url,
-                    }
-                    break
+            if not any(alias in compact for alias in aliases):
+                continue
+            pair = _extract_index_pair(ln, price_before_volume=price_before_volume)
+            window_text = ln
+            if pair is None:
+                start = max(0, idx - 1)
+                end = min(len(lines), idx + 2)
+                window_text = " ".join(lines[start:end])
+                pair = _extract_index_pair(window_text, price_before_volume=price_before_volume)
+            if pair is not None:
+                matched_line = window_text
+                price_idx, vol_idx = pair
+                results[item_id] = {
+                    "trend": index_to_trend(price_idx),
+                    "forecastPct": clamp_forecast_pct(price_idx),
+                    "arrivalSurge": vol_idx >= ARRIVAL_SURGE_INDEX,
+                    "priceIndex": round(price_idx, 1),
+                    "volumeIndex": round(vol_idx, 1),
+                    "asOf": as_of,
+                    "sourceUrl": source_url,
+                }
+                break
         if debug or matched_line is None:
             print(f"[TOKYO] {item_id}: {matched_line or 'NOT_MATCHED'}", file=sys.stderr)
 
     return results
-
 
 def _load_one_category(
     label_key: str,
