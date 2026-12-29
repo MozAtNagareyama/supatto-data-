@@ -201,21 +201,26 @@ def clamp_forecast_pct(price_index: float) -> float:
 
 def _extract_index_pair(line: str, *, price_before_volume: bool) -> tuple[float, float] | None:
     cleaned = line.replace(",", "")
-    nums = [float(tok) for tok in NUM_TOKEN_RE.findall(cleaned)]
+    tokens = NUM_TOKEN_RE.findall(cleaned)
+    nums = [float(t) for t in tokens]
     if price_before_volume:
         cands = [v for v in nums if 20.0 <= v <= 400.0]
         return (cands[-2], cands[-1]) if len(cands) >= 2 else None
 
     vol_idx: float | None = None
-    for i in range(len(nums) - 1):
-        if "." in str(nums[i]) and nums[i] < 300.0 and 20.0 <= nums[i + 1] <= 400.0:
+    for i in range(len(tokens) - 1):
+        if "." in tokens[i] and nums[i] < 300.0 and "." not in tokens[i + 1] and 20.0 <= nums[i + 1] <= 400.0:
             vol_idx = nums[i + 1]
             break
 
     price_idx: float | None = None
-    big_positions = [i for i, v in enumerate(nums) if v >= 400.0]
-    if big_positions:
-        after = [v for v in nums[big_positions[-1] + 1 :] if 20.0 <= v <= 400.0]
+    big_pos = [i for i, v in enumerate(nums) if v >= 400.0]
+    if big_pos:
+        after = [
+            nums[j]
+            for j in range(big_pos[-1] + 1, len(tokens))
+            if "." not in tokens[j] and 20.0 <= nums[j] <= 400.0
+        ]
         if after:
             price_idx = after[0]
 
