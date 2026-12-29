@@ -73,10 +73,10 @@ RETAIL_SPECS = [
     ("chinese_cabbage", "vegetable", True, ("はくさい",), 0.5),
     ("daikon", "vegetable", True, ("だいこん",), 1.0),
     ("green_onion", "vegetable", True, ("ねぎ",), 0.3),
-    ("beef_domestic", "meat", True, ("牛肉国産", "牛肉（国産）"), 1.0),
-    ("beef_imported", "meat", True, ("牛肉輸入", "牛肉（輸入）"), 1.0),
-    ("pork_domestic", "meat", True, ("豚肉国産", "豚肉（国産）"), 1.0),
-    ("pork_imported", "meat", True, ("豚肉輸入", "豚肉（輸入）"), 1.0),
+    ("beef_domestic", "meat", True, ("牛肉国産", "牛肉(国産", "牛肉（国産"), 1.0),
+    ("beef_imported", "meat", True, ("牛肉輸入", "牛肉(輸入", "牛肉（輸入"), 1.0),
+    ("pork_domestic", "meat", True, ("豚肉国産", "豚肉(国産", "豚肉（国産"), 1.0),
+    ("pork_imported", "meat", True, ("豚肉輸入", "豚肉(輸入", "豚肉（輸入"), 1.0),
     ("chicken_thigh", "meat", True, ("鶏肉", "鶏もも肉"), 1.0),
     ("chicken_breast", "meat", True, ("鶏肉", "鶏むね肉"), 0.65),
     ("salmon", "fish", False, ("さけ", "塩さけ"), 1.0),
@@ -86,6 +86,8 @@ RETAIL_SPECS = [
     ("rice", "rice", False, ("うるち米",), 1.0),
     ("egg", "egg", True, ("鶏卵",), 1.0),
 ]
+
+EXCLUDE_WORDS = ("調査終了", "切干", "切り干し", "漬", "缶詰", "冷凍", "ジュース", "ケチャップ", "カレー")
 
 def estat_get_json(endpoint: str, params: dict[str, str]) -> dict:
     url = ESTAT_BASE + endpoint + "?" + urllib.parse.urlencode(params)
@@ -110,7 +112,10 @@ def match_area_code(area_name: str) -> str:
     return ""
 
 def match_item_specs(item_name: str) -> list[tuple[str, str, bool, float]]:
-    s = normalize_label(item_name)
+    raw = item_name or ""
+    if any(w in raw for w in EXCLUDE_WORDS):
+        return []
+    s = normalize_label(raw)
     hits: list[tuple[str, str, bool, float]] = []
     for item_id, category, has_daily, aliases, factor in RETAIL_SPECS:
         for alias in aliases:
@@ -118,7 +123,7 @@ def match_item_specs(item_name: str) -> list[tuple[str, str, bool, float]]:
                 hits.append((item_id, category, has_daily, factor))
                 break
     return hits
-
+    
 def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
     app_id = os.environ.get("ESTAT_APP_ID", "").strip()
     if not app_id:
