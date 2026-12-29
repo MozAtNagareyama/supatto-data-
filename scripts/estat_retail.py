@@ -145,23 +145,65 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
     stats_id = str(tables[0].get("@id", ""))
     print("ESTAT_RETAIL table:", stats_id, tables[0].get("UPDATED_DATE"))
 
-    data_res = estat_get_json("getStatsData", {
+    meta_res = estat_get_json("getMetaInfo", {
         "appId": app_id,
         "lang": "J",
         "statsDataId": stats_id,
-        "limit": "10000",
     })
-    stat_data = data_res.get("GET_STATS_DATA", {}).get("STATISTICAL_DATA", {})
-    class_objs = as_list(stat_data.get("CLASS_INF", {}).get("CLASS_OBJ"))
+    meta_inf = meta_res.get("GET_META_INFO", {}).get("METADATA_INF", {})
+    class_objs = as_list(meta_inf.get("CLASS_INF", {}).get("CLASS_OBJ"))
 
     code_names: dict[str, dict[str, str]] = {}
+    time_codes: list[str] = []
+    item_param_key = ""
+    matched_item_codes: list[str] = []
+    area_param_key = ""
+    matched_area_codes: list[str] = []
+
     for cobj in class_objs:
         cid = str(cobj.get("@id", ""))
-        mapping: dict[str, str] = {}
-        for cls in as_list(cobj.get("CLASS")):
-            mapping[str(cls.get("@code", ""))] = str(cls.get("@name", ""))
+        classes = as_list(cobj.get("CLASS"))
+        mapping = {str(c.get("@code", "")): str(c.get("@name", "")) for c in classes}
         code_names[cid] = mapping
+        if cid == "time":
+            time_codes = sorted(mapping.keys())
+            continue
+        item_hits = [code for code, name in mapping.items() if match_item_specs(name)]
+        if len(item_hits) > len(matched_item_codes):
+            item_param_key = cid
+            matched_item_codes = item_hits
+        area_hits = [code for code, name in mapping.items() if match_area_code(name)]
+        if len(area_hits) > len(matched_area_codes):
+            area_param_key = cid
+            matched_area_codes = area_hits
 
+    print(
+        "ESTAT_RETAIL meta:",
+        "times=", len(time_codes),
+        "latest_time=", time_codes[-1] if time_codes else "",
+        "item_key=", item_param_key, len(matched_item_codes),
+        "area_key=", area_param_key, len(matched_area_codes),
+    )
+    if not time_codes or not matched_item_codes:
+        return None, {}
+
+    def to_cd_param(cid: str) -> str:
+        return "cd" + cid[0].upper() + cid[1:]
+
+    req_params = {
+        "appId": app_id,
+        "lang": "J",
+        "statsDataId": stats_id,
+        "cdTime": ",".join(time_codes[-3:]),
+        "limit": "10000",
+    }
+    if item_param_key:
+        req_params[to_cd_param(item_param_key)] = ",".join(matched_item_codes[:80])
+    if area_param_key and matched_area_codes:
+        req_params[to_cd_param(area_param_key)] = ",".join(matched_area_codes[:60])
+
+    data_res = estat_get_json("getStatsData", req_params)
+    stat_data = data_res.get("GET_STATS_DATA", {}).get("STATISTICAL_DATA", {})
     values = as_list(stat_data.get("DATA_INF", {}).get("VALUE"))
     print("ESTAT_RETAIL values:", len(values))
 
@@ -176,28 +218,17 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
         if num <= 0:
             continue
 
-        area_code = ""
-        item_hits: list[tuple[str, str, bool, float]] = []
-        time_code = str(v.get("@time", ""))
-        time_label = code_names.get("time", {}).get(time_code, time_code)
-
-        for k, code in v.items():
-            if not k.startswith("@") or k in ("@unit", "@time"):
-                continue
-            cname = code_names.get(k[1:], {}).get(str(code), "")
-            if not cname:
-                continue
-            if not area_code:
-                ac = match_area_code(cname)
-                if ac:
-                    area_code = ac
-            if not item_hits:
-                ih = match_item_specs(cname)
-                if ih:
-                    item_hits = ih
-
+        area_code = match_area_code(
+            code_names.get(area_param_key, {}).get(str(v.get("@" + area_param_key, "")), "")
+        ) if area_param_key else ""
+        item_hits = match_item_specs(
+            code_names.get(item_param_key, {}).get(str(v.get("@" + item_param_key, "")), "")
+        ) if item_param_key else []
         if not area_code or not item_hits:
             continue
+
+        time_code = str(v.get("@time", ""))
+        time_label = code_names.get("time", {}).get(time_code, time_code)
         if time_code > latest_time:
             latest_time = time_code
 
@@ -205,7 +236,7 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
             key = (area_code, item_id)
             prev = latest_by_key.get(key)
             if prev is None or time_code >= prev[0]:
-                entry = {
+                latest_by_key[key] = (time_code, {
                     "category": category,
                     "hasDaily": has_daily,
                     "priceYen": round(num * factor, 1) if factor != 1.0 else round(num),
@@ -214,12 +245,11 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
                     "forecastPct": 0.0 if has_daily else None,
                     "arrivalSurge": False,
                     "asOf": time_label or time_code,
-                }
-                latest_by_key[key] = (time_code, entry)
+                })
 
     by_region: dict[str, dict[str, dict]] = {}
     for (area_code, item_id), (_, entry) in latest_by_key.items():
         by_region.setdefault(area_code, {})[item_id] = entry
 
-    print("ESTAT_RETAIL regions:", len(by_region), "latest:", latest_time)
+    print("ESTAT_RETAIL regions:", len(by_region), "chiba_items:", len(by_region.get("12", {})))
     return (latest_time or None), by_region
