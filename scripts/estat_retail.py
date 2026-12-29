@@ -129,8 +129,8 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
         "appId": app_id,
         "lang": "J",
         "statsCode": "00200571",
-        "searchWord": "主要品目 都市別",
-        "limit": "10",
+        "surveyYears": "2026",
+        "limit": "30",
     })
     tables = as_list(
         list_res.get("GET_STATS_LIST", {})
@@ -141,9 +141,24 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
         print("ESTAT_RETAIL: no table found")
         return None, {}
 
-    tables.sort(key=lambda t: str(t.get("UPDATED_DATE", "")), reverse=True)
+    def title_text(t: dict) -> str:
+        title = t.get("TITLE", "")
+        if isinstance(title, dict):
+            return str(title.get("$", ""))
+        return str(title)
+
+    for t in tables[:12]:
+        print("ESTAT_CAND:", t.get("@id"), t.get("UPDATED_DATE"), title_text(t)[:60])
+
+    tables.sort(
+        key=lambda t: (
+            1 if "主要品目" in title_text(t) else 0,
+            str(t.get("UPDATED_DATE", "")),
+        ),
+        reverse=True,
+    )
     stats_id = str(tables[0].get("@id", ""))
-    print("ESTAT_RETAIL table:", stats_id, tables[0].get("UPDATED_DATE"))
+    print("ESTAT_RETAIL table:", stats_id, title_text(tables[0])[:60])
 
     meta_res = estat_get_json("getMetaInfo", {
         "appId": app_id,
@@ -162,9 +177,11 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
 
     for cobj in class_objs:
         cid = str(cobj.get("@id", ""))
+        cname = str(cobj.get("@name", ""))
         classes = as_list(cobj.get("CLASS"))
         mapping = {str(c.get("@code", "")): str(c.get("@name", "")) for c in classes}
         code_names[cid] = mapping
+        print("ESTAT_CLS:", cid, cname, len(mapping), list(mapping.values())[:3])
         if cid == "time":
             time_codes = sorted(mapping.keys())
             continue
@@ -184,6 +201,7 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
         "item_key=", item_param_key, len(matched_item_codes),
         "area_key=", area_param_key, len(matched_area_codes),
     )
+
     if not time_codes or not matched_item_codes:
         return None, {}
 
