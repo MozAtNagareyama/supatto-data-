@@ -51,7 +51,7 @@ FISH_PATTERNS: dict[str, tuple[str, ...]] = {
 DOC_HREF_RE = re.compile(r"(?:/documents/d/shijou/[A-Za-z0-9._-]+|\.pdf(?:\?.*)?$)", re.I)
 DATE_FROM_URL_RE = re.compile(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})")
 DATE_FROM_TEXT_RE = re.compile(
-    r"(?:令和\s*(元|\d+)\s*年|R\s*(\d+)\s*[./年-]|(20\d{2})\s*[./年-])\s*(\d{1,2})\s*[./月-]\s*(\d{1,2})\s*日?"
+    r"(?:令和\s*(元|\d+)\s*年|R\s*(\d+)\s*[./年-]|(20\d{2})\s*[./年-])\s*(\d{1,2})\s*[./月-]\s*(\d{1,2})\s*日?(?!\s*週)"
 )
 NUM_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
 
