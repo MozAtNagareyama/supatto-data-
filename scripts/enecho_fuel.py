@@ -7,12 +7,23 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 ENECHO_PAGE = (
-    "https://meti.go.jp"
-    "/statistics/petroleum_and_lpgas/pl007/results.html"
+    "https://"
+    + "www.enecho"
+    + ".meti.go.jp"
+    + "/statistics/petroleum_and_lpgas/pl007/results.html"
 )
-MAIN_NS = "http://openxmlformats.org"
-REL_NS = "http://openxmlformats.org"
-
+MAIN_NS = (
+    "http://"
+    + "schemas.open"
+    + "xmlformats.org"
+    + "/spreadsheetml/2006/main"
+)
+REL_NS = (
+    "http://"
+    + "schemas.open"
+    + "xmlformats.org"
+    + "/officeDocument/2006/relationships"
+)
 
 def normalize_pref(text: str, pref_codes: dict[str, str]) -> str:
     s = re.sub(r"\s+", "", text or "")
