@@ -173,7 +173,10 @@ def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str,
         try:
             req_try = urllib.request.Request(url, headers=hdr)
             with urllib.request.urlopen(req_try, timeout=15) as r_try:
-                xlsx_bytes = r_try.read()
+                data = r_try.read()
+                if data[:4] != b"PK\x03\x04":
+                    continue
+                xlsx_bytes = data
                 yymmdd = stamp
                 xlsx_url = url
                 break
