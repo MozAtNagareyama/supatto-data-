@@ -244,15 +244,6 @@ def clamp_forecast_pct(price_index: float) -> float:
     diff = round(price_index - 100.0, 1)
     return max(-FORECAST_CLAMP_PCT, min(FORECAST_CLAMP_PCT, diff))
 
-def _extract_index_pair(line: str, *, price_before_volume: bool) -> tuple[float, float] | None:
-    cleaned = line.replace(",", "")
-    nums = [float(tok) for tok in NUM_TOKEN_RE.findall(cleaned)]
-    candidates = [v for v in nums if 20.0 <= v <= 400.0]
-    if len(candidates) < 2:
-        return None
-    a, b = candidates[-2], candidates[-1]
-    return (a, b) if price_before_volume else (b, a)
-
 def parse_category_table(
     layout_text: str,
     patterns: dict[str, tuple[str, ...]],
