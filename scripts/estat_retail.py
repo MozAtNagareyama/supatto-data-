@@ -213,12 +213,49 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
     def to_cd_param(cid: str) -> str:
         return "cd" + cid[0].upper() + cid[1:]
 
+    def to_cd_param(cid: str) -> str:
+        return "cd" + cid[0].upper() + cid[1:]
+
+    def time_to_ym(code: str) -> tuple[int, int] | None:
+        m = re.match(r"^(\d{4})\d{2}(\d{2})", str(code))
+        if not m:
+            return None
+        year, month = int(m.group(1)), int(m.group(2))
+        if 1 <= month <= 12:
+            return year, month
+        return None
+
+    def signal_from_vs_normal(pct: float | None) -> str:
+        if pct is None:
+            return "normal"
+        if pct <= -10.0:
+            return "bargain"
+        if pct >= 10.0:
+            return "high"
+        return "normal"
+
+    def trend_from_pct(pct: float | None) -> str:
+        if pct is None:
+            return "flat"
+        if pct >= 5.0:
+            return "up"
+        if pct >= 1.5:
+            return "up_slight"
+        if pct <= -5.0:
+            return "down"
+        if pct <= -1.5:
+            return "down_slight"
+        return "flat"
+
+    monthly_times = [tc for tc in time_codes if time_to_ym(tc) is not None]
+    target_times = monthly_times[-60:] if monthly_times else time_codes[-60:]
+
     req_params = {
         "appId": app_id,
         "lang": "J",
         "statsDataId": stats_id,
-        "cdTime": ",".join(time_codes[-3:]),
-        "limit": "10000",
+        "cdTime": ",".join(target_times),
+        "limit": "100000",
     }
     if item_param_key:
         req_params[to_cd_param(item_param_key)] = ",".join(matched_item_codes[:80])
@@ -230,8 +267,10 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
     values = as_list(stat_data.get("DATA_INF", {}).get("VALUE"))
     print("ESTAT_RETAIL values:", len(values))
 
-    latest_by_key: dict[tuple[str, str], tuple[str, dict]] = {}
+    series_map: dict[tuple[str, str], dict[str, tuple[str, float]]] = {}
+    meta_map: dict[tuple[str, str], tuple[str, bool]] = {}
     latest_time = ""
+
     for v in values:
         raw_val = str(v.get("$", "")).replace(",", "").strip()
         try:
@@ -256,23 +295,77 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
             latest_time = time_code
 
         for item_id, category, has_daily, factor in item_hits:
+            price = round(num * factor, 1) if factor != 1.0 else round(num)
             key = (area_code, item_id)
-            prev = latest_by_key.get(key)
-            if prev is None or time_code >= prev[0]:
-                latest_by_key[key] = (time_code, {
-                    "category": category,
-                    "hasDaily": has_daily,
-                    "priceYen": round(num * factor, 1) if factor != 1.0 else round(num),
-                    "signal": "normal",
-                    "trend": "flat",
-                    "forecastPct": 0.0 if has_daily else None,
-                    "arrivalSurge": False,
-                    "asOf": time_label or time_code,
-                })
+            meta_map[key] = (category, has_daily)
+            bucket = series_map.setdefault(key, {})
+            if time_code not in bucket:
+                bucket[time_code] = (time_label or time_code, price)
 
     by_region: dict[str, dict[str, dict]] = {}
-    for (area_code, item_id), (_, entry) in latest_by_key.items():
-        by_region.setdefault(area_code, {})[item_id] = entry
+    for key, points_by_tc in series_map.items():
+        area_code, item_id = key
+        category, has_daily = meta_map[key]
+        ordered = sorted(points_by_tc.items(), key=lambda pair: pair[0])
+        if not ordered:
+            continue
 
-    print("ESTAT_RETAIL regions:", len(by_region), "chiba_items:", len(by_region.get("12", {})))
+        latest_tc, (latest_label, latest_price) = ordered[-1]
+        latest_ym = time_to_ym(latest_tc)
+
+        same_month_past: list[float] = []
+        if latest_ym is not None:
+            l_year, l_month = latest_ym
+            for tc, (_, p) in ordered[:-1]:
+                ym = time_to_ym(tc)
+                if ym is not None and ym[1] == l_month and ym[0] < l_year:
+                    same_month_past.append(p)
+
+        vs_normal: float | None = None
+        if same_month_past:
+            normal_avg = sum(same_month_past) / len(same_month_past)
+            if normal_avg > 0:
+                vs_normal = round(((latest_price - normal_avg) / normal_avg) * 100.0, 1)
+
+        mom_pct: float | None = None
+        if len(ordered) >= 2:
+            prev_price = ordered[-2][1][1]
+            if prev_price > 0:
+                mom_pct = round(((latest_price - prev_price) / prev_price) * 100.0, 2)
+
+        clamped_pct = (
+            round(max(-25.0, min(25.0, mom_pct)), 2)
+            if (has_daily and mom_pct is not None)
+            else (0.0 if has_daily else None)
+        )
+
+        history = []
+        for tc, (t_label, p) in ordered[-36:]:
+            ym = time_to_ym(tc)
+            date_str = f"{ym[0]:04d}-{ym[1]:02d}" if ym is not None else t_label
+            history.append({"date": date_str, "priceYen": p})
+
+        by_region.setdefault(area_code, {})[item_id] = {
+            "category": category,
+            "hasDaily": has_daily,
+            "priceYen": latest_price,
+            "vsNormalPct": vs_normal,
+            "signal": signal_from_vs_normal(vs_normal),
+            "trend": trend_from_pct(mom_pct),
+            "forecastPct": clamped_pct,
+            "arrivalSurge": False,
+            "asOf": latest_label,
+            "history": history,
+        }
+
+    print(
+        "ESTAT_RETAIL regions:",
+        len(by_region),
+        "chiba_cabbage:",
+        {
+            k: v
+            for k, v in by_region.get("12", {}).get("cabbage", {}).items()
+            if k != "history"
+        },
+    )
     return (latest_time or None), by_region
