@@ -7,6 +7,7 @@ import re
 import urllib.request
 from pathlib import Path
 from enecho_fuel import fetch_enecho_fuel
+from maff_veg_weekly import fetch_maff_veg_weekly
 
 
 JST = dt.timezone(dt.timedelta(hours=9))
@@ -211,6 +212,16 @@ def main() -> None:
     if fuel_as_of and fuel_by_region:
         sources_as_of["fuelWeekly"] = fuel_as_of
 
+    veg_as_of = None
+    veg_weekly = {}
+    try:
+        veg_as_of, veg_weekly = fetch_maff_veg_weekly()
+    except Exception as exc:
+        print("MAFF_VEG skipped:", exc)
+    if veg_as_of and veg_weekly:
+        sources_as_of["vegetableWeekly"] = veg_as_of
+
+
     meta = {
         "schemaVersion": "1.3",
         "generatedAt": now.isoformat(timespec="seconds"),
@@ -232,6 +243,18 @@ def main() -> None:
         for item_id, category, has_daily in ITEMS:
             if item_id in region_fuel:
                 items_payload[item_id] = region_fuel[item_id]
+
+            elif item_id in veg_weekly:
+                base = dict(prev_items.get(item_id, {
+                    "category": category,
+                    "hasDaily": has_daily,
+                    "trend": "flat",
+                    "forecastPct": 0.0,
+                    "arrivalSurge": False,
+                }))
+                base.update(veg_weekly[item_id])
+                items_payload[item_id] = base
+
             elif item_id in prev_items:
                 items_payload[item_id] = prev_items[item_id]
             else:
