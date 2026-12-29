@@ -82,6 +82,7 @@ def read_pref_rows(xlsx_bytes: bytes) -> list[dict[int, str]]:
         targets = {r.attrib["Id"]: r.attrib["Target"].lstrip("/") for r in rels}
 
         chosen = ""
+        print("ENECHO sheets:", [sh.attrib.get("name", "") for sh in wb.findall(".//m:sheet", ns)])
         for sh in wb.findall(".//m:sheet", ns):
             if "都道府県" in sh.attrib.get("name", ""):
                 rid = sh.attrib.get("{" + REL_NS + "}id", "")
@@ -201,7 +202,8 @@ def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str,
         dates = [serial_to_iso(v) for v in r.values() if serial_to_iso(v)]
         if dates:
             as_of = max(dates)
-
+            
+    print("ENECHO sample:", rows[:6])
     result: dict[str, dict[str, dict]] = {}
     for r in rows:
         first_col = min(r.keys())
