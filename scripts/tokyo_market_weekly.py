@@ -10,51 +10,49 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-BASE_HOST = "https://www.shijou.metro.tokyo.lg.jp"
+BASE_HOST = "https://tokyo.lg.jp"
 YASAI_INDEX_URL = f"{BASE_HOST}/torihiki/week/yasai"
 SUISAN_INDEX_URL = f"{BASE_HOST}/torihiki/week/suisan"
 
-USER_AGENT = "SupattoDataBot/1.3 (+https://mozatnagareyama.github.io/supatto-data-)"
+USER_AGENT = "SupattoDataBot/1.3 (+https://github.io)"
 TIMEOUT_SEC = 30
 
 FORECAST_CLAMP_PCT = 25.0
 ARRIVAL_SURGE_INDEX = 120.0
 
-# 野菜10品目（itemId -> 行マッチ候補）
 VEGETABLE_PATTERNS: dict[str, tuple[str, ...]] = {
-    "daikon": ("だいこん", "大根"),
-    "carrot": ("にんじん", "人参"),
-    "cabbage": ("キャベツ", "きゃべつ"),
+    "daikon": ("だいこん", "ダイコン", "大根", "青首"),
+    "carrot": ("にんじん", "ニンジン", "人参"),
+    "cabbage": ("キャベツ", "きゃべつ", "甘藍"),
     "lettuce": ("レタス", "れたす"),
-    "chinese_cabbage": ("はくさい", "白菜"),
-    "green_onion": ("ねぎ", "葱", "長ねぎ", "根深ねぎ"),
-    "cucumber": ("きゅうり", "胡瓜"),
+    "chinese_cabbage": ("はくさい", "ハクサイ", "白菜"),
+    "green_onion": ("長ねぎ", "根深ねぎ", "ながねぎ", "ねぎ", "ネギ", "葱"),
+    "cucumber": ("きゅうり", "キュウリ", "胡瓜"),
     "tomato": ("トマト", "とまと"),
-    "potato": ("じゃがいも", "ばれいしょ", "馬鈴薯"),
-    "onion": ("たまねぎ", "玉ねぎ", "玉葱"),
+    "potato": ("じゃがいも", "ジャガイモ", "ばれいしょ", "バレイショ", "馬鈴薯"),
+    "onion": ("たまねぎ", "タマネギ", "玉ねぎ", "玉葱"),
 }
 
-# 魚4品目（itemId -> 行マッチ候補）
 FISH_PATTERNS: dict[str, tuple[str, ...]] = {
-    "tuna": ("マグロ", "まぐろ", "鮪"),
-    "horse_mackerel": ("アジ", "あじ", "鯵"),
-    "mackerel": ("サバ", "さば", "鯖"),
-    "salmon": ("塩サケ", "塩さけ", "塩鮭", "サケ", "さけ"),
+    "tuna": ("めばち", "メバチ", "きはだ", "キハダ", "まぐろ", "マグロ", "鮪"),
+    "horse_mackerel": ("まあじ", "マアジ", "あじ", "アジ", "鯵"),
+    "mackerel": ("まさば", "マサバ", "さば", "サバ", "鯖"),
+    "salmon": ("塩さけ", "塩サケ", "塩鮭", "ぎんざけ", "さけ", "サケ", "鮭"),
 }
 
-DOC_HREF_RE = re.compile(r"^/documents/d/shijou/[A-Za-z0-9._-]+")
+DOC_HREF_RE = re.compile(r"(?:/documents/d/shijou/[A-Za-z0-9._-]+|\.pdf(?:\?.*)?$)", re.I)
 DATE_FROM_URL_RE = re.compile(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})")
 DATE_FROM_TEXT_RE = re.compile(
-    r"(?:令和\s*(\d+)\s*年|(20\d{2})\s*年)\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+    r"(?:令和\s*(元|\d+)\s*年|R\s*(\d+)\s*[./年-]|(20\d{2})\s*[./年-])\s*(\d{1,2})\s*[./月-]\s*(\d{1,2})\s*日?"
 )
 NUM_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
-
 
 @dataclass(frozen=True)
 class LinkCandidate:
@@ -72,8 +70,8 @@ class _DocumentLinkParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() != "a":
             return
-        href = dict(attrs).get("href") or ""
-        if DOC_HREF_RE.match(href):
+        href = (dict(attrs).get("href") or "").strip()
+        if href and DOC_HREF_RE.search(href):
             self._current_href = href.split("?", 1)[0]
             self._text_parts = []
 
@@ -96,6 +94,14 @@ def _http_get(url: str) -> bytes:
         return resp.read()
 
 
+def _parse_era_year(reiwa_tok: str | None, r_tok: str | None, ad_tok: str | None) -> int:
+    if reiwa_tok:
+        return 2019 if reiwa_tok == "元" else 2018 + int(reiwa_tok)
+    if r_tok:
+        return 2018 + int(r_tok)
+    return int(ad_tok or "0")
+
+
 def _extract_links(index_html: str) -> list[LinkCandidate]:
     parser = _DocumentLinkParser()
     parser.feed(index_html)
@@ -109,18 +115,14 @@ def _extract_links(index_html: str) -> list[LinkCandidate]:
 
 
 def _sort_key_for_link(link: LinkCandidate) -> tuple[int, int, str]:
-    """最新年・最新日付を優先して並べるキー."""
     m_url = DATE_FROM_URL_RE.search(link.href)
     if m_url:
         ymd = int(f"{m_url.group(1)}{m_url.group(2)}{m_url.group(3)}")
         return (1, ymd, link.href)
     m_txt = DATE_FROM_TEXT_RE.search(link.text)
     if m_txt:
-        if m_txt.group(1):
-            year = 2018 + int(m_txt.group(1))
-        else:
-            year = int(m_txt.group(2))
-        ymd = year * 10000 + int(m_txt.group(3)) * 100 + int(m_txt.group(4))
+        year = _parse_era_year(m_txt.group(1), m_txt.group(2), m_txt.group(3))
+        ymd = year * 10000 + int(m_txt.group(4)) * 100 + int(m_txt.group(5))
         return (1, ymd, link.href)
     return (0, 0, link.href)
 
@@ -139,7 +141,8 @@ def pick_latest_pdf_url(index_url: str, *, prefer_simple: bool) -> tuple[str, st
 
     dated = [lk for lk in pool if _sort_key_for_link(lk)[0] == 1]
     chosen = max(dated, key=_sort_key_for_link) if dated else pool[0]
-    return f"{BASE_HOST}{chosen.href}", chosen.text
+    full_url = urllib.parse.urljoin(index_url, chosen.href)
+    return full_url, chosen.text
 
 
 def pdf_bytes_to_layout_text(pdf_bytes: bytes) -> str:
@@ -157,9 +160,9 @@ def pdf_bytes_to_layout_text(pdf_bytes: bytes) -> str:
 def infer_as_of(text: str, pdf_url: str) -> str | None:
     dates: list[str] = []
     for m in DATE_FROM_TEXT_RE.finditer(text):
-        year = (2018 + int(m.group(1))) if m.group(1) else int(m.group(2))
-        month = int(m.group(3))
-        day = int(m.group(4))
+        year = _parse_era_year(m.group(1), m.group(2), m.group(3))
+        month = int(m.group(4))
+        day = int(m.group(5))
         if 2020 <= year <= 2035 and 1 <= month <= 12 and 1 <= day <= 31:
             dates.append(f"{year:04d}-{month:02d}-{day:02d}")
     if dates:
@@ -168,7 +171,6 @@ def infer_as_of(text: str, pdf_url: str) -> str | None:
     if m_url:
         return f"{m_url.group(1)}-{m_url.group(2)}-{m_url.group(3)}"
     return None
-
 
 def index_to_trend(price_index: float) -> str:
     diff = price_index - 100.0
@@ -189,11 +191,9 @@ def clamp_forecast_pct(price_index: float) -> float:
 
 
 def _extract_index_pair(line: str, *, price_before_volume: bool) -> tuple[float, float] | None:
-    """行内の数値から (price_index, volume_index) を推定抽出する."""
     cleaned = line.replace(",", "")
     nums = [float(tok) for tok in NUM_TOKEN_RE.findall(cleaned)]
-    # 前週比指数として現実的なレンジ（40〜250）の末尾2値を採用
-    candidates = [v for v in nums if 40.0 <= v <= 250.0]
+    candidates = [v for v in nums if 20.0 <= v <= 400.0]
     if len(candidates) < 2:
         return None
     a, b = candidates[-2], candidates[-1]
@@ -231,48 +231,60 @@ def parse_category_table(
                         "sourceUrl": source_url,
                     }
                     break
-        if debug:
-            print(f"[DEBUG] {item_id}: {matched_line or 'NOT_MATCHED'}", file=sys.stderr)
+        if debug or matched_line is None:
+            print(f"[TOKYO] {item_id}: {matched_line or 'NOT_MATCHED'}", file=sys.stderr)
 
     return results
 
 
+def _load_one_category(
+    label_key: str,
+    index_url: str,
+    patterns: dict[str, tuple[str, ...]],
+    *,
+    prefer_simple: bool,
+    price_before_volume: bool,
+    debug: bool,
+) -> tuple[str | None, dict[str, Any], dict[str, dict[str, Any]]]:
+    try:
+        pdf_url, label = pick_latest_pdf_url(index_url, prefer_simple=prefer_simple)
+        text = pdf_bytes_to_layout_text(_http_get(pdf_url))
+        as_of = infer_as_of(text, pdf_url)
+        items = parse_category_table(
+            text,
+            patterns,
+            price_before_volume=price_before_volume,
+            as_of=as_of,
+            source_url=pdf_url,
+            debug=debug,
+        )
+        print(f"[TOKYO] {label_key}: ok count={len(items)} asOf={as_of} url={pdf_url}", file=sys.stderr)
+        return as_of, {"url": pdf_url, "label": label, "count": len(items)}, items
+    except Exception as exc:
+        print(f"[TOKYO] {label_key}: failed error={exc}", file=sys.stderr)
+        return None, {"url": None, "label": None, "count": 0, "error": str(exc)}, {}
+
+
 def fetch_tokyo_weekly(*, debug: bool = False) -> dict[str, Any]:
-    yasai_url, yasai_label = pick_latest_pdf_url(YASAI_INDEX_URL, prefer_simple=True)
-    yasai_text = pdf_bytes_to_layout_text(_http_get(yasai_url))
-    yasai_as_of = infer_as_of(yasai_text, yasai_url)
-    # 野菜【簡易版】: 取引価格 前週比(指数) -> 入荷量 前週比(指数)
-    yasai_items = parse_category_table(
-        yasai_text,
+    yasai_as_of, yasai_meta, yasai_items = _load_one_category(
+        "yasai",
+        YASAI_INDEX_URL,
         VEGETABLE_PATTERNS,
+        prefer_simple=True,
         price_before_volume=True,
-        as_of=yasai_as_of,
-        source_url=yasai_url,
         debug=debug,
     )
-
-    suisan_url, suisan_label = pick_latest_pdf_url(SUISAN_INDEX_URL, prefer_simple=False)
-    suisan_text = pdf_bytes_to_layout_text(_http_get(suisan_url))
-    suisan_as_of = infer_as_of(suisan_text, suisan_url)
-    # 水産: 一日平均取扱数量 前週比 -> 卸売価格中値 前週比
-    suisan_items = parse_category_table(
-        suisan_text,
+    suisan_as_of, suisan_meta, suisan_items = _load_one_category(
+        "suisan",
+        SUISAN_INDEX_URL,
         FISH_PATTERNS,
+        prefer_simple=False,
         price_before_volume=False,
-        as_of=suisan_as_of,
-        source_url=suisan_url,
         debug=debug,
     )
-
     return {
-        "asOf": {
-            "yasai": yasai_as_of,
-            "suisan": suisan_as_of,
-        },
-        "sources": {
-            "yasai": {"url": yasai_url, "label": yasai_label, "count": len(yasai_items)},
-            "suisan": {"url": suisan_url, "label": suisan_label, "count": len(suisan_items)},
-        },
+        "asOf": {"yasai": yasai_as_of, "suisan": suisan_as_of},
+        "sources": {"yasai": yasai_meta, "suisan": suisan_meta},
         "items": {**yasai_items, **suisan_items},
     }
 
