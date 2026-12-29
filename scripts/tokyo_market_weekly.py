@@ -42,10 +42,10 @@ VEGETABLE_PATTERNS: dict[str, tuple[str, ...]] = {
 }
 
 FISH_PATTERNS: dict[str, tuple[str, ...]] = {
-    "tuna": ("めばち", "メバチ", "きはだ", "キハダ", "まぐろ", "マグロ", "鮪"),
-    "horse_mackerel": ("まあじ", "マアジ", "あじ", "アジ", "鯵"),
-    "mackerel": ("まさば", "マサバ", "さば", "サバ", "鯖"),
-    "salmon": ("塩さけ", "塩サケ", "塩鮭", "ぎんざけ", "さけ", "サケ", "鮭"),
+    "tuna": ("マグロ", "まぐろ", "鮪"),
+    "horse_mackerel": ("アジ", "あじ", "鯵"),
+    "mackerel": ("サバ", "さば", "鯖"),
+    "salmon": ("塩サケ", "塩さけ", "塩鮭"),
 }
 
 DOC_HREF_RE = re.compile(r"(?:/documents/d/shijou/[A-Za-z0-9._-]+|\.pdf(?:\?.*)?$)", re.I)
@@ -202,11 +202,27 @@ def clamp_forecast_pct(price_index: float) -> float:
 def _extract_index_pair(line: str, *, price_before_volume: bool) -> tuple[float, float] | None:
     cleaned = line.replace(",", "")
     nums = [float(tok) for tok in NUM_TOKEN_RE.findall(cleaned)]
-    candidates = [v for v in nums if 20.0 <= v <= 400.0]
-    if len(candidates) < 2:
+    if price_before_volume:
+        candidates = [v for v in nums if 20.0 <= v <= 400.0]
+        if len(candidates) < 2:
+            return None
+        return (candidates[-2], candidates[-1])
+
+    # 水産: [取扱数量(小数), 数量前週比, 数量前年比, 高値, 中値, 安値, 価格前週比, 価格前年比, ...]
+    # サイズ表記（200-250g, 7-10入 など）を除外するため先頭8トークン前後から拾う
+    head = [v for v in nums if v < 100000]
+    if len(head) < 7:
         return None
-    a, b = candidates[-2], candidates[-1]
-    return (a, b) if price_before_volume else (b, a)
+    vol_idx = head[1]
+    # 高値・中値・安値（通常300円/kg超）の直後に並ぶ指数ペアを探す
+    price_pos = max((i for i, v in enumerate(head[:7]) if v >= 300.0), default=4)
+    tail_idx = [v for v in head[price_pos + 1 :] if 20.0 <= v <= 400.0]
+    if not tail_idx:
+        return None
+    price_idx = tail_idx[0]
+    if not (20.0 <= vol_idx <= 400.0):
+        return None
+    return (price_idx, vol_idx)
 
 def index_to_trend(price_index: float) -> str:
     diff = price_index - 100.0
