@@ -213,6 +213,15 @@ def main() -> None:
     if fuel_as_of and fuel_by_region:
         sources_as_of["fuelWeekly"] = fuel_as_of
 
+    retail_as_of = None
+    retail_by_region = {}
+    try:
+        retail_as_of, retail_by_region = fetch_estat_retail()
+    except Exception as exc:
+        print("ESTAT_RETAIL skipped:", exc)
+    if retail_as_of and retail_by_region:
+        sources_as_of["retailStats"] = retail_as_of
+    
     veg_as_of = None
     veg_weekly = {}
     try:
@@ -240,10 +249,16 @@ def main() -> None:
         prev_region = load_json_or_none(prev_dir / "regions" / f"{code}.json") or {}
         prev_items = prev_region.get("items", {})
         region_fuel = fuel_by_region.get(code, {})
+        region_retail = dict(retail_by_region.get("00", {}))
+        region_retail.update(retail_by_region.get(code, {}))
+
         items_payload = {}
         for item_id, category, has_daily in ITEMS:
             if item_id in region_fuel:
                 items_payload[item_id] = region_fuel[item_id]
+
+            elif item_id in region_retail:
+                items_payload[item_id] = region_retail[item_id]
 
             elif item_id in veg_weekly:
                 base = dict(prev_items.get(item_id, {
