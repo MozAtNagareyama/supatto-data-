@@ -143,14 +143,48 @@ def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str,
     with urllib.request.urlopen(req, timeout=20) as resp:
         page = resp.read().decode("utf-8", errors="ignore")
 
-    found = re.findall(r"(xlsx/(\d{6})\.xlsx)", page, flags=re.IGNORECASE)
-    if not found:
-        print("ENECHO: no xlsx link")
+    page_norm = page.translate(
+        str.maketrans("０１２３４５６７８９", "0123456789")
+    )
+    candidates: list[tuple[str, str]] = []
+    for m in re.finditer(
+        r"([A-Za-z0-9_./-]*(\d{6})\.xlsx)",
+        page_norm,
+        flags=re.IGNORECASE,
+    ):
+        candidates.append((m.group(2), urllib.parse.urljoin(ENECHO_PAGE, m.group(1))))
+
+    base_dir = ENECHO_PAGE.rsplit("/", 1)[0] + "/xlsx/"
+    today_jst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
+    for offset in range(0, 21):
+        d = today_jst - dt.timedelta(days=offset)
+        stamp = d.strftime("%y%m%d")
+        candidates.append((stamp, base_dir + stamp + ".xlsx"))
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    seen_urls: set[str] = set()
+    xlsx_bytes = None
+    yymmdd = ""
+    xlsx_url = ""
+    for stamp, url in candidates:
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        try:
+            req_try = urllib.request.Request(url, headers=hdr)
+            with urllib.request.urlopen(req_try, timeout=15) as r_try:
+                xlsx_bytes = r_try.read()
+                yymmdd = stamp
+                xlsx_url = url
+                break
+        except Exception:
+            continue
+
+    if not xlsx_bytes:
+        print("ENECHO: no reachable xlsx")
         return None, {}
-    found.sort(key=lambda pair: pair[1], reverse=True)
-    rel_path, yymmdd = found[0]
-    xlsx_url = urllib.parse.urljoin(ENECHO_PAGE, rel_path)
     print("ENECHO url:", xlsx_url)
+    rows = read_pref_rows(xlsx_bytes)
 
     req_x = urllib.request.Request(xlsx_url, headers=hdr)
     with urllib.request.urlopen(req_x, timeout=25) as resp:
