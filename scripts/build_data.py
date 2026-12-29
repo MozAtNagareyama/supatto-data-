@@ -226,6 +226,7 @@ def main() -> None:
 
     for code, label in PREFECTURES:
         prev_region = load_json_or_none(prev_dir / "regions" / f"{code}.json") or {}
+        prev_items = prev_region.get("items", {})
         region_fuel = fuel_by_region.get(code, {})
         items_payload = {}
         for item_id, category, has_daily in ITEMS:
