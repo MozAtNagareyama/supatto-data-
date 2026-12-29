@@ -13,14 +13,22 @@ ENECHO_PAGE = (
 
 
 def normalize_pref(text: str, pref_codes: dict[str, str]) -> str:
-    s = re.sub(r"[\s\u3000]+", "", text or "")
-    if s in ("全国", "全国平均"):
+    s = re.sub(r"[\s\u30000-9０-９\.．・※＊\(\)（）]+", "", text or "")
+    if not s:
+        return ""
+    if "全国" in s:
         return "00"
     if s in pref_codes:
         return pref_codes[s]
     for suffix in ("都", "府", "県"):
         if (s + suffix) in pref_codes:
             return pref_codes[s + suffix]
+    for label, code in pref_codes.items():
+        if code == "00":
+            continue
+        short = label[:-1] if label != "北海道" else "北海道"
+        if short and s.startswith(short):
+            return code
     return ""
 
 
@@ -230,4 +238,6 @@ def fetch_enecho_fuel(
             "kerosene": make_item(nums[6], nums[7], 18.0, "kerosene", as_of),
         }
     print("ENECHO regions:", len(result), "asOf:", as_of)
+    print("ENECHO chiba:", result.get("12"))
+
     return as_of, result
