@@ -43,6 +43,10 @@ jobs:
             done
           fi
 
+      - name: Install poppler-utils
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+
+
       - name: Build static JSON
         env:
           ESTAT_APP_ID: ${{ secrets.ESTAT_APP_ID }}
