@@ -1,10 +1,14 @@
 import argparse
 import datetime as dt
+import html
 import json
 import os
+import re
+import urllib.request
 from pathlib import Path
 
 JST = dt.timezone(dt.timedelta(hours=9))
+BOJ_FX_DAILY_URL = "https://www.stat-search.boj.or.jp/ssi/mtshtml/fm08_d_1.html"
 
 PREFECTURES = [
     ("00", "全国"),
@@ -74,10 +78,19 @@ ITEMS = [
     ("kerosene", "kerosene", False),
 ]
 
-
 def clamp_forecast_pct(pct: float) -> float:
     return round(max(-25.0, min(25.0, pct)), 2)
 
+def fx_trend_from_pct(pct: float) -> str:
+    if pct >= 1.0:
+        return "up"
+    if pct >= 0.3:
+        return "up_slight"
+    if pct <= -1.0:
+        return "down"
+    if pct <= -0.3:
+        return "down_slight"
+    return "flat"
 
 def load_json_or_none(path: Path):
     if not path.exists():
@@ -87,6 +100,55 @@ def load_json_or_none(path: Path):
     except Exception:
         return None
 
+def fetch_boj_fx_usd_jpy() -> dict | None:
+    req = urllib.request.Request(
+        BOJ_FX_DAILY_URL,
+        headers={"User-Agent": "SupattoDataBuilder/1.3 (+https://github.com)"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read()
+    text = None
+    for enc in ("cp932", "shift_jis", "utf-8"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not text:
+        return None
+
+    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, flags=re.IGNORECASE | re.DOTALL)
+    series = []
+    for row in rows:
+        cells = [
+            html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
+            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, flags=re.IGNORECASE | re.DOTALL)
+        ]
+        if len(cells) < 2:
+            continue
+        if not re.fullmatch(r"\d{4}/\d{2}/\d{2}", cells[0]):
+            continue
+        val_str = cells[1].replace(",", "")
+        try:
+            rate = float(val_str)
+        except ValueError:
+            continue
+        series.append((cells[0].replace("/", "-"), rate))
+
+    if len(series) < 5:
+        return None
+
+    latest_date, latest_rate = series[-1]
+    avg5 = sum(r for _, r in series[-5:]) / 5.0
+    change_pct = clamp_forecast_pct(((latest_rate - avg5) / avg5) * 100.0)
+    return {
+        "seriesCode": "FM08'FXERD04",
+        "rate": round(latest_rate, 2),
+        "avg5d": round(avg5, 2),
+        "change5dPct": change_pct,
+        "trend": fx_trend_from_pct(change_pct),
+        "asOf": latest_date,
+    }
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -104,28 +166,43 @@ def main() -> None:
     has_estat_key = bool(os.environ.get("ESTAT_APP_ID"))
 
     prev_meta = load_json_or_none(prev_dir / "meta.json") or {}
+    sources_as_of = dict(prev_meta.get("sourcesAsOf", {
+        "produceDaily": today,
+        "meatDaily": today,
+        "poultryEggDaily": today,
+        "vegetableWeekly": today,
+        "riceWeekly": today,
+        "fuelWeekly": today,
+        "retailStats": today[:7],
+        "householdSurvey": today[:7],
+        "fxDaily": today,
+    }))
+
+    fx_data = None
+    try:
+        fx_data = fetch_boj_fx_usd_jpy()
+    except Exception as exc:
+        print(f"BOJ FX fetch skipped (fallback to previous): {exc}")
+
+    if fx_data is not None:
+        sources_as_of["fxDaily"] = fx_data["asOf"]
+    else:
+        fx_data = prev_meta.get("fxUsdJpy", {
+            "seriesCode": "FM08'FXERD04",
+            "rate": None,
+            "avg5d": None,
+            "change5dPct": 0.0,
+            "trend": "flat",
+            "asOf": today,
+        })
+
     meta = {
         "schemaVersion": "1.3",
         "generatedAt": now.isoformat(timespec="seconds"),
         "estatKeyConfigured": has_estat_key,
         "itemCount": len(ITEMS),
-        "sourcesAsOf": prev_meta.get("sourcesAsOf", {
-            "produceDaily": today,
-            "meatDaily": today,
-            "poultryEggDaily": today,
-            "vegetableWeekly": today,
-            "riceWeekly": today,
-            "fuelWeekly": today,
-            "retailStats": today[:7],
-            "householdSurvey": today[:7],
-            "fxDaily": today,
-        }),
-        "fxUsdJpy": prev_meta.get("fxUsdJpy", {
-            "rate": None,
-            "change5dPct": clamp_forecast_pct(0.0),
-            "trend": "flat",
-            "asOf": today,
-        }),
+        "sourcesAsOf": sources_as_of,
+        "fxUsdJpy": fx_data,
     }
     (out_dir / "meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
@@ -146,7 +223,7 @@ def main() -> None:
                     "priceYen": None,
                     "signal": "normal",
                     "trend": "flat",
-                    "forecastPct": clamp_forecast_pct(0.0) if has_daily else None,
+                    "forecastPct": 0.0 if has_daily else None,
                     "arrivalSurge": False,
                     "asOf": today,
                 }
@@ -164,7 +241,6 @@ def main() -> None:
             json.dumps(region_doc, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-
 
 if __name__ == "__main__":
     main()
