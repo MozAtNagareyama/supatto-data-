@@ -1,0 +1,170 @@
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+
+JST = dt.timezone(dt.timedelta(hours=9))
+
+PREFECTURES = [
+    ("00", "全国"),
+    ("01", "北海道"), ("02", "青森県"), ("03", "岩手県"), ("04", "宮城県"),
+    ("05", "秋田県"), ("06", "山形県"), ("07", "福島県"), ("08", "茨城県"),
+    ("09", "栃木県"), ("10", "群馬県"), ("11", "埼玉県"), ("12", "千葉県"),
+    ("13", "東京都"), ("14", "神奈川県"), ("15", "新潟県"), ("16", "富山県"),
+    ("17", "石川県"), ("18", "福井県"), ("19", "山梨県"), ("20", "長野県"),
+    ("21", "岐阜県"), ("22", "静岡県"), ("23", "愛知県"), ("24", "三重県"),
+    ("25", "滋賀県"), ("26", "京都府"), ("27", "大阪府"), ("28", "兵庫県"),
+    ("29", "奈良県"), ("30", "和歌山県"), ("31", "鳥取県"), ("32", "島根県"),
+    ("33", "岡山県"), ("34", "広島県"), ("35", "山口県"), ("36", "徳島県"),
+    ("37", "香川県"), ("38", "愛媛県"), ("39", "高知県"), ("40", "福岡県"),
+    ("41", "佐賀県"), ("42", "長崎県"), ("43", "熊本県"), ("44", "大分県"),
+    ("45", "宮崎県"), ("46", "鹿児島県"), ("47", "沖縄県"),
+]
+
+MARKET_BY_PREF = {
+    "00": "全国",
+    "01": "札幌市中央",
+    "02": "仙台市中央", "03": "仙台市中央", "04": "仙台市中央",
+    "05": "仙台市中央", "06": "仙台市中央", "07": "仙台市中央",
+    "08": "東京（豊洲等）", "09": "東京（豊洲等）", "10": "東京（豊洲等）",
+    "11": "東京（豊洲等）", "12": "東京（豊洲等）", "13": "東京（豊洲等）",
+    "19": "東京（豊洲等）",
+    "14": "横浜本場", "22": "横浜本場",
+    "15": "金沢市中央", "16": "金沢市中央", "17": "金沢市中央", "18": "金沢市中央",
+    "20": "名古屋", "21": "名古屋", "23": "名古屋", "24": "名古屋",
+    "25": "京都市中央", "26": "京都市中央",
+    "27": "大阪", "29": "大阪", "30": "大阪",
+    "28": "神戸本場",
+    "31": "広島中央", "32": "広島中央", "33": "広島中央",
+    "34": "広島中央", "35": "広島中央",
+    "36": "高松市中央", "37": "高松市中央", "38": "高松市中央", "39": "高松市中央",
+    "44": "北九州市中央",
+    "40": "福岡市中央", "41": "福岡市中央", "42": "福岡市中央",
+    "43": "福岡市中央", "45": "福岡市中央", "46": "福岡市中央",
+    "47": "沖縄県中央",
+}
+
+ITEMS = [
+    ("cabbage", "vegetable", True),
+    ("onion", "vegetable", True),
+    ("carrot", "vegetable", True),
+    ("potato", "vegetable", True),
+    ("tomato", "vegetable", True),
+    ("cucumber", "vegetable", True),
+    ("lettuce", "vegetable", True),
+    ("chinese_cabbage", "vegetable", True),
+    ("daikon", "vegetable", True),
+    ("green_onion", "vegetable", True),
+    ("beef_domestic", "meat", True),
+    ("beef_imported", "meat", True),
+    ("pork_domestic", "meat", True),
+    ("pork_imported", "meat", True),
+    ("chicken_thigh", "meat", True),
+    ("chicken_breast", "meat", True),
+    ("salmon", "fish", False),
+    ("mackerel", "fish", False),
+    ("tuna", "fish", False),
+    ("horse_mackerel", "fish", False),
+    ("rice", "rice", False),
+    ("egg", "egg", True),
+    ("regular_gas", "fuel", False),
+    ("high_octane", "fuel", False),
+    ("diesel", "fuel", False),
+    ("kerosene", "kerosene", False),
+]
+
+
+def clamp_forecast_pct(pct: float) -> float:
+    return round(max(-25.0, min(25.0, pct)), 2)
+
+
+def load_json_or_none(path: Path):
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--prev-dir", required=True)
+    parser.add_argument("--out-dir", required=True)
+    args = parser.parse_args()
+
+    prev_dir = Path(args.prev_dir)
+    out_dir = Path(args.out_dir)
+    regions_out = out_dir / "regions"
+    regions_out.mkdir(parents=True, exist_ok=True)
+
+    now = dt.datetime.now(JST)
+    today = now.date().isoformat()
+    has_estat_key = bool(os.environ.get("ESTAT_APP_ID"))
+
+    prev_meta = load_json_or_none(prev_dir / "meta.json") or {}
+    meta = {
+        "schemaVersion": "1.3",
+        "generatedAt": now.isoformat(timespec="seconds"),
+        "estatKeyConfigured": has_estat_key,
+        "itemCount": len(ITEMS),
+        "sourcesAsOf": prev_meta.get("sourcesAsOf", {
+            "produceDaily": today,
+            "meatDaily": today,
+            "poultryEggDaily": today,
+            "vegetableWeekly": today,
+            "riceWeekly": today,
+            "fuelWeekly": today,
+            "retailStats": today[:7],
+            "householdSurvey": today[:7],
+            "fxDaily": today,
+        }),
+        "fxUsdJpy": prev_meta.get("fxUsdJpy", {
+            "rate": None,
+            "change5dPct": clamp_forecast_pct(0.0),
+            "trend": "flat",
+            "asOf": today,
+        }),
+    }
+    (out_dir / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    for code, label in PREFECTURES:
+        prev_region = load_json_or_none(prev_dir / "regions" / f"{code}.json") or {}
+        prev_items = prev_region.get("items", {})
+        items_payload = {}
+        for item_id, category, has_daily in ITEMS:
+            if item_id in prev_items:
+                items_payload[item_id] = prev_items[item_id]
+            else:
+                items_payload[item_id] = {
+                    "category": category,
+                    "hasDaily": has_daily,
+                    "priceYen": None,
+                    "signal": "normal",
+                    "trend": "flat",
+                    "forecastPct": clamp_forecast_pct(0.0) if has_daily else None,
+                    "arrivalSurge": False,
+                    "asOf": today,
+                }
+
+        region_doc = {
+            "regionCode": code,
+            "regionLabel": label,
+            "areaMapping": {
+                "fuel": label,
+                "produceMarket": MARKET_BY_PREF[code],
+            },
+            "items": items_payload,
+        }
+        (regions_out / f"{code}.json").write_text(
+            json.dumps(region_doc, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+
+if __name__ == "__main__":
+    main()
