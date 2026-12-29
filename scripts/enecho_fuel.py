@@ -203,13 +203,19 @@ def fetch_enecho_fuel(
 
     result: dict[str, dict[str, dict]] = {}
     for r in rows:
-        first_col = min(r.keys())
-        code = normalize_pref(r.get(first_col, ""), pref_codes)
-        if not code:
+        label_col = None
+        code = ""
+        for col in sorted(r.keys()):
+            cand = normalize_pref(r.get(col, ""), pref_codes)
+            if cand:
+                label_col = col
+                code = cand
+                break
+        if label_col is None or not code:
             continue
         nums: list[float] = []
         for col in sorted(r.keys()):
-            if col <= first_col:
+            if col <= label_col:
                 continue
             try:
                 nums.append(float(r[col].replace(",", "")))
