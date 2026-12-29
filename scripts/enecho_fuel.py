@@ -6,11 +6,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-ENECHO_HOST = "https://www.enecho.meti.go.jp"
-ENECHO_BASE = ENECHO_HOST + "/statistics/petroleum_and_lpgas/pl007/"
-ENECHO_PAGE = ENECHO_BASE + "results.html"
-MAIN_NS = "http://openxmlformats.org"
-REL_NS = "http://openxmlformats.org"
+ENECHO_PAGE = (
+    "https://www.enecho.meti.go.jp"
+    "/statistics/petroleum_and_lpgas/pl007/results.html"
+)
 
 
 def normalize_pref(text: str, pref_codes: dict[str, str]) -> str:
@@ -55,28 +54,49 @@ def serial_to_iso(raw: str) -> str | None:
     return None
 
 
+def local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
 def read_pref_rows(xlsx_bytes: bytes) -> list[dict[int, str]]:
-    ns = {"m": MAIN_NS}
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
         shared: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
             sst = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-            for si in sst.findall("m:si", ns):
-                parts = [t.text or "" for t in si.iterfind(".//m:t", ns)]
-                shared.append("".join(parts))
+            for si in sst.iter():
+                if local_tag(si.tag) == "si":
+                    parts = [
+                        t.text or ""
+                        for t in si.iter()
+                        if local_tag(t.tag) == "t"
+                    ]
+                    shared.append("".join(parts))
 
         wb = ET.fromstring(zf.read("xl/workbook.xml"))
         rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
-        targets = {r.attrib["Id"]: r.attrib["Target"].lstrip("/") for r in rels}
+        targets = {
+            r.attrib["Id"]: r.attrib["Target"].lstrip("/")
+            for r in rels
+            if "Id" in r.attrib and "Target" in r.attrib
+        }
 
-        names = [sh.attrib.get("name", "") for sh in wb.findall(".//m:sheet", ns)]
+        names = [
+            el.attrib.get("name", "")
+            for el in wb.iter()
+            if local_tag(el.tag) == "sheet"
+        ]
         print("ENECHO sheets:", names)
         chosen = ""
-        for sh in wb.findall(".//m:sheet", ns):
-            if "都道府県" in sh.attrib.get("name", ""):
-                rid = sh.attrib.get("{" + REL_NS + "}id", "")
-                chosen = targets.get(rid, "")
-                break
+        for el in wb.iter():
+            if local_tag(el.tag) != "sheet":
+                continue
+            if "都道府県" in el.attrib.get("name", ""):
+                for k, v in el.attrib.items():
+                    if k.endswith("}id") or k == "id":
+                        chosen = targets.get(v, "")
+                        break
+                if chosen:
+                    break
         if not chosen:
             return []
         if not chosen.startswith("xl/"):
@@ -84,23 +104,41 @@ def read_pref_rows(xlsx_bytes: bytes) -> list[dict[int, str]]:
 
         ws = ET.fromstring(zf.read(chosen))
         out: list[dict[int, str]] = []
-        for row in ws.findall(".//m:sheetData/m:row", ns):
+        for row in ws.iter():
+            if local_tag(row.tag) != "row":
+                continue
             item: dict[int, str] = {}
-            for cell in row.findall("m:c", ns):
+            for cell in row:
+                if local_tag(cell.tag) != "c":
+                    continue
                 ref = cell.attrib.get("r", "")
                 cidx = col_index(ref) if ref else len(item)
                 ctype = cell.attrib.get("t", "")
-                vel = cell.find("m:v", ns)
-                if ctype == "s" and vel is not None and vel.text:
-                    item[cidx] = shared[int(vel.text)].strip()
-                elif vel is not None and vel.text:
-                    item[cidx] = vel.text.strip()
+                val = ""
+                for ch in cell:
+                    tag = local_tag(ch.tag)
+                    if tag == "v" and ch.text:
+                        val = shared[int(ch.text)] if ctype == "s" else ch.text
+                    elif tag == "is":
+                        val = "".join(
+                            t.text or ""
+                            for t in ch.iter()
+                            if local_tag(t.tag) == "t"
+                        )
+                if val.strip():
+                    item[cidx] = val.strip()
             if item:
                 out.append(item)
         return out
 
 
-def make_item(prev_v: float, curr_v: float, div_l: float, cat: str, as_of: str) -> dict:
+def make_item(
+    prev_v: float,
+    curr_v: float,
+    div_l: float,
+    cat: str,
+    as_of: str,
+) -> dict:
     diff_l = round((curr_v - prev_v) / div_l, 2)
     return {
         "category": cat,
@@ -115,7 +153,9 @@ def make_item(prev_v: float, curr_v: float, div_l: float, cat: str, as_of: str) 
     }
 
 
-def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str, dict[str, dict]]]:
+def fetch_enecho_fuel(
+    pref_codes: dict[str, str],
+) -> tuple[str | None, dict[str, dict[str, dict]]]:
     hdr = {
         "User-Agent": (
             "Mozilla/5.0 (X11; Linux x86_64) "
@@ -126,54 +166,36 @@ def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str,
         "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",
         "Referer": ENECHO_PAGE,
     }
-    candidates: list[tuple[str, str]] = []
-    try:
-        req = urllib.request.Request(ENECHO_PAGE, headers=hdr)
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            page = resp.read().decode("utf-8", errors="ignore")
-        page_norm = page.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
-        for m in re.finditer(r"([A-Za-z0-9_./-]*(\d{6})\.xlsx)", page_norm, flags=re.IGNORECASE):
-            candidates.append((m.group(2), urllib.parse.urljoin(ENECHO_PAGE, m.group(1))))
-    except Exception as exc:
-        print("ENECHO page warn:", exc)
+    req = urllib.request.Request(ENECHO_PAGE, headers=hdr)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        page = resp.read().decode("utf-8", errors="ignore")
 
-    today_jst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
-    for offset in range(0, 28):
-        stamp = (today_jst - dt.timedelta(days=offset)).strftime("%y%m%d")
-        candidates.append((stamp, ENECHO_BASE + "xlsx/" + stamp + ".xlsx"))
-
-    candidates.sort(key=lambda pair: pair[0], reverse=True)
-    seen: set[str] = set()
-    xlsx_bytes = None
-    yymmdd = ""
-    xlsx_url = ""
-    for stamp, url in candidates:
-        if url in seen:
-            continue
-        seen.add(url)
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=15) as r:
-                data = r.read()
-            if data[:2] == b"PK":
-                xlsx_bytes = data
-                yymmdd = stamp
-                xlsx_url = url
-                break
-            print("ENECHO non-zip:", url, r.status, len(data))
-        except Exception as exc:
-            print("ENECHO miss:", url, type(exc).__name__)
-
-    if not xlsx_bytes:
-        print("ENECHO: no reachable xlsx")
+    found = re.findall(
+        r'href=["\']([^"\']*\.xlsx)["\']',
+        page,
+        flags=re.IGNORECASE,
+    )
+    if not found:
+        print("ENECHO: no xlsx href")
         return None, {}
 
-    print("ENECHO hit:", xlsx_url, len(xlsx_bytes))
-    rows = read_pref_rows(xlsx_bytes)
+    xlsx_url = urllib.parse.urljoin(ENECHO_PAGE, found[0])
+    print("ENECHO target:", xlsx_url)
+    with urllib.request.urlopen(
+        urllib.request.Request(xlsx_url, headers=hdr),
+        timeout=20,
+    ) as r:
+        data = r.read()
+    if data[:2] != b"PK":
+        print("ENECHO non-zip:", xlsx_url, r.status, len(data))
+        return None, {}
+
+    rows = read_pref_rows(data)
     if not rows:
         print("ENECHO: empty rows")
         return None, {}
 
-    as_of = "20" + yymmdd[0:2] + "-" + yymmdd[2:4] + "-" + yymmdd[4:6]
+    as_of = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
     for r in rows[:12]:
         dates = [serial_to_iso(v) for v in r.values() if serial_to_iso(v)]
         if dates:
