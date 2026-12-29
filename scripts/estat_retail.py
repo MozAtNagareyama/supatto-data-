@@ -129,7 +129,7 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
         "appId": app_id,
         "lang": "J",
         "statsCode": "00200571",
-        "surveyYears": "2026",
+        "searchWord": "小売価格",
         "limit": "30",
     })
     tables = as_list(
