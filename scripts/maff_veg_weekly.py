@@ -7,8 +7,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 MAFF_VEG_PAGE = (
-    "https://maff.go.jp"
-    "/j/zyukyu/sodan/kouri/yasai.html"
+    "https://"
+    + "www."
+    + "maff.go.jp"
+    + "/j/zyukyu/sodan/kouri/yasai.html"
 )
 
 VEG_SPECS = [
