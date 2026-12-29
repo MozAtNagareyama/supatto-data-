@@ -6,27 +6,15 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
-ENECHO_PAGE = (
-    "https://"
-    + "www.enecho"
-    + ".meti.go.jp"
-    + "/statistics/petroleum_and_lpgas/pl007/results.html"
-)
-MAIN_NS = (
-    "http://"
-    + "schemas.open"
-    + "xmlformats.org"
-    + "/spreadsheetml/2006/main"
-)
-REL_NS = (
-    "http://"
-    + "schemas.open"
-    + "xmlformats.org"
-    + "/officeDocument/2006/relationships"
-)
+ENECHO_HOST = "https://www.enecho.meti.go.jp"
+ENECHO_BASE = ENECHO_HOST + "/statistics/petroleum_and_lpgas/pl007/"
+ENECHO_PAGE = ENECHO_BASE + "results.html"
+MAIN_NS = "http://openxmlformats.org"
+REL_NS = "http://openxmlformats.org"
+
 
 def normalize_pref(text: str, pref_codes: dict[str, str]) -> str:
-    s = re.sub(r"\s+", "", text or "")
+    s = re.sub(r"[\s\u3000]+", "", text or "")
     if s in ("全国", "全国平均"):
         return "00"
     if s in pref_codes:
@@ -81,8 +69,9 @@ def read_pref_rows(xlsx_bytes: bytes) -> list[dict[int, str]]:
         rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
         targets = {r.attrib["Id"]: r.attrib["Target"].lstrip("/") for r in rels}
 
+        names = [sh.attrib.get("name", "") for sh in wb.findall(".//m:sheet", ns)]
+        print("ENECHO sheets:", names)
         chosen = ""
-        print("ENECHO sheets:", [sh.attrib.get("name", "") for sh in wb.findall(".//m:sheet", ns)])
         for sh in wb.findall(".//m:sheet", ns):
             if "都道府県" in sh.attrib.get("name", ""):
                 rid = sh.attrib.get("{" + REL_NS + "}id", "")
@@ -133,66 +122,53 @@ def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str,
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/131.0.0.0 Safari/537.36"
         ),
-        "Accept": (
-            "text/html,application/xhtml+xml,"
-            "application/xml;q=0.9,*/*;q=0.8"
-        ),
+        "Accept": "*/*",
         "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",
         "Referer": ENECHO_PAGE,
     }
-    req = urllib.request.Request(ENECHO_PAGE, headers=hdr)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        page = resp.read().decode("utf-8", errors="ignore")
-
-    page_norm = page.translate(
-        str.maketrans("０１２３４５６７８９", "0123456789")
-    )
     candidates: list[tuple[str, str]] = []
-    for m in re.finditer(
-        r"([A-Za-z0-9_./-]*(\d{6})\.xlsx)",
-        page_norm,
-        flags=re.IGNORECASE,
-    ):
-        candidates.append((m.group(2), urllib.parse.urljoin(ENECHO_PAGE, m.group(1))))
+    try:
+        req = urllib.request.Request(ENECHO_PAGE, headers=hdr)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            page = resp.read().decode("utf-8", errors="ignore")
+        page_norm = page.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+        for m in re.finditer(r"([A-Za-z0-9_./-]*(\d{6})\.xlsx)", page_norm, flags=re.IGNORECASE):
+            candidates.append((m.group(2), urllib.parse.urljoin(ENECHO_PAGE, m.group(1))))
+    except Exception as exc:
+        print("ENECHO page warn:", exc)
 
-    base_dir = ENECHO_PAGE.rsplit("/", 1)[0] + "/xlsx/"
     today_jst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
-    for offset in range(0, 21):
-        d = today_jst - dt.timedelta(days=offset)
-        stamp = d.strftime("%y%m%d")
-        candidates.append((stamp, base_dir + stamp + ".xlsx"))
+    for offset in range(0, 28):
+        stamp = (today_jst - dt.timedelta(days=offset)).strftime("%y%m%d")
+        candidates.append((stamp, ENECHO_BASE + "xlsx/" + stamp + ".xlsx"))
 
     candidates.sort(key=lambda pair: pair[0], reverse=True)
-    seen_urls: set[str] = set()
+    seen: set[str] = set()
     xlsx_bytes = None
     yymmdd = ""
     xlsx_url = ""
     for stamp, url in candidates:
-        if url in seen_urls:
+        if url in seen:
             continue
-        seen_urls.add(url)
+        seen.add(url)
         try:
-            req_try = urllib.request.Request(url, headers=hdr)
-            with urllib.request.urlopen(req_try, timeout=15) as r_try:
-                data = r_try.read()
-                if data[:4] != b"PK\x03\x04":
-                    continue
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=15) as r:
+                data = r.read()
+            if data[:2] == b"PK":
                 xlsx_bytes = data
                 yymmdd = stamp
                 xlsx_url = url
                 break
-        except Exception:
-            continue
+            print("ENECHO non-zip:", url, r.status, len(data))
+        except Exception as exc:
+            print("ENECHO miss:", url, type(exc).__name__)
 
     if not xlsx_bytes:
         print("ENECHO: no reachable xlsx")
         return None, {}
-    print("ENECHO url:", xlsx_url)
-    rows = read_pref_rows(xlsx_bytes)
 
-    req_x = urllib.request.Request(xlsx_url, headers=hdr)
-    with urllib.request.urlopen(req_x, timeout=25) as resp:
-        rows = read_pref_rows(resp.read())
+    print("ENECHO hit:", xlsx_url, len(xlsx_bytes))
+    rows = read_pref_rows(xlsx_bytes)
     if not rows:
         print("ENECHO: empty rows")
         return None, {}
@@ -202,8 +178,7 @@ def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str,
         dates = [serial_to_iso(v) for v in r.values() if serial_to_iso(v)]
         if dates:
             as_of = max(dates)
-            
-    print("ENECHO sample:", rows[:6])
+
     result: dict[str, dict[str, dict]] = {}
     for r in rows:
         first_col = min(r.keys())
