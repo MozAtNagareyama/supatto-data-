@@ -4,7 +4,12 @@ import re
 import urllib.parse
 import urllib.request
 
-ESTAT_BASE = "https://e-stat.go.jp"
+ESTAT_BASE = (
+    "https://"
+    + "api."
+    + "e-stat.go.jp"
+    + "/rest/3.0/app/json/"
+)
 
 CAPITAL_CITY_BY_PREF = {
     "00": ("全国",),
