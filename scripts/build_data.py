@@ -220,6 +220,12 @@ def main() -> None:
         print("ESTAT_RETAIL skipped:", exc)
     if retail_as_of and retail_by_region:
         sources_as_of["retailStats"] = retail_as_of
+        
+    try:
+        from probe_maff import probe_maff_via_estat
+        probe_maff_via_estat()
+    except Exception as exc:
+        print("MAFF_ESTAT skipped:", exc)
 
     meta = {
         "schemaVersion": "1.3",
