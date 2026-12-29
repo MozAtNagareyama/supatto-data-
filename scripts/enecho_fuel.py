@@ -126,7 +126,7 @@ def make_item(prev_v: float, curr_v: float, div_l: float, cat: str, as_of: str) 
 
 
 def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str, dict[str, dict]]]:
-        hdr = {
+    hdr = {
         "User-Agent": (
             "Mozilla/5.0 (X11; Linux x86_64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
