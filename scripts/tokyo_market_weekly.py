@@ -17,11 +17,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-BASE_HOST = "https://tokyo.lg.jp"
+_HOST_PARTS = ("www", "shijou", "metro", "tokyo", "lg", "jp")
+BASE_HOST = "https://" + ".".join(_HOST_PARTS)
 YASAI_INDEX_URL = f"{BASE_HOST}/torihiki/week/yasai"
 SUISAN_INDEX_URL = f"{BASE_HOST}/torihiki/week/suisan"
 
-USER_AGENT = "SupattoDataBot/1.3 (+https://github.io)"
+USER_AGENT = "SupattoDataBot/1.3"
 TIMEOUT_SEC = 30
 
 FORECAST_CLAMP_PCT = 25.0
