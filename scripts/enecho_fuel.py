@@ -126,7 +126,19 @@ def make_item(prev_v: float, curr_v: float, div_l: float, cat: str, as_of: str) 
 
 
 def fetch_enecho_fuel(pref_codes: dict[str, str]) -> tuple[str | None, dict[str, dict[str, dict]]]:
-    hdr = {"User-Agent": "SupattoDataBuilder/1.3"}
+        hdr = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": (
+            "text/html,application/xhtml+xml,"
+            "application/xml;q=0.9,*/*;q=0.8"
+        ),
+        "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",
+        "Referer": ENECHO_PAGE,
+    }
     req = urllib.request.Request(ENECHO_PAGE, headers=hdr)
     with urllib.request.urlopen(req, timeout=20) as resp:
         page = resp.read().decode("utf-8", errors="ignore")
