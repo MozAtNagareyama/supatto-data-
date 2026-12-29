@@ -43,9 +43,11 @@ jobs:
             done
           fi
 
-      - name: Install poppler-utils
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
-
+      - name: Install poppler-utils (pdftotext)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          pdftotext -v
 
       - name: Build static JSON
         env:
