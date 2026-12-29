@@ -6,6 +6,8 @@ import os
 import re
 import urllib.request
 from pathlib import Path
+from enecho_fuel import fetch_enecho_fuel
+
 
 JST = dt.timezone(dt.timedelta(hours=9))
 BOJ_FX_RECENT_URL = "https://www.boj.or.jp/statistics/market/forex/fxdaily/index.htm"
@@ -198,6 +200,16 @@ def main() -> None:
             "trend": "flat",
             "asOf": today,
         })
+        
+    pref_codes = {label: code for code, label in PREFECTURES}
+    fuel_as_of = None
+    fuel_by_region = {}
+    try:
+        fuel_as_of, fuel_by_region = fetch_enecho_fuel(pref_codes)
+    except Exception as exc:
+        print("ENECHO skipped:", exc)
+    if fuel_as_of and fuel_by_region:
+        sources_as_of["fuelWeekly"] = fuel_as_of
 
     meta = {
         "schemaVersion": "1.3",
@@ -214,10 +226,12 @@ def main() -> None:
 
     for code, label in PREFECTURES:
         prev_region = load_json_or_none(prev_dir / "regions" / f"{code}.json") or {}
-        prev_items = prev_region.get("items", {})
+        region_fuel = fuel_by_region.get(code, {})
         items_payload = {}
         for item_id, category, has_daily in ITEMS:
-            if item_id in prev_items:
+            if item_id in region_fuel:
+                items_payload[item_id] = region_fuel[item_id]
+            elif item_id in prev_items:
                 items_payload[item_id] = prev_items[item_id]
             else:
                 items_payload[item_id] = {
