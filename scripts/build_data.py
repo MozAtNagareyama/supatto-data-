@@ -248,7 +248,7 @@ def fetch_boj_fx_usd_jpy() -> dict | None:
     try:
         req = urllib.request.Request(BOJ_FX_DAILY_URL, headers=headers)
         with urllib.request.urlopen(req, timeout=20) as resp:
-        raw = resp.read()
+            raw = resp.read()
         series = parse_fx_rows(raw.decode("cp932", errors="ignore"))
         print(f"BOJ source FM08'FXERD04: {len(series)} rows")
         if len(series) >= 5:
