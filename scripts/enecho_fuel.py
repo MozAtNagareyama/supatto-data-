@@ -146,11 +146,13 @@ def make_item(
     div_l: float,
     cat: str,
     as_of: str,
+    unit: str,
 ) -> dict:
     diff_l = round((curr_v - prev_v) / div_l, 2)
     return {
         "category": cat,
         "hasDaily": False,
+        "unit": unit,
         "priceYen": round(curr_v, 1),
         "diffPerLiterYen": diff_l,
         "signal": "normal",
@@ -159,7 +161,6 @@ def make_item(
         "arrivalSurge": False,
         "asOf": as_of,
     }
-
 
 def fetch_enecho_fuel(
     pref_codes: dict[str, str],
@@ -232,10 +233,10 @@ def fetch_enecho_fuel(
         if len(nums) < 8:
             continue
         result[code] = {
-            "high_octane": make_item(nums[0], nums[1], 1.0, "fuel", as_of),
-            "regular_gas": make_item(nums[2], nums[3], 1.0, "fuel", as_of),
-            "diesel": make_item(nums[4], nums[5], 1.0, "fuel", as_of),
-            "kerosene": make_item(nums[6], nums[7], 18.0, "kerosene", as_of),
+            "high_octane": make_item(nums[0], nums[1], 1.0, "fuel", as_of, "1L"),
+            "regular_gas": make_item(nums[2], nums[3], 1.0, "fuel", as_of, "1L"),
+            "diesel": make_item(nums[4], nums[5], 1.0, "fuel", as_of, "1L"),
+            "kerosene": make_item(nums[6], nums[7], 18.0, "kerosene", as_of, "18L"),
         }
     print("ENECHO regions:", len(result), "asOf:", as_of)
     print("ENECHO chiba:", result.get("12"))
