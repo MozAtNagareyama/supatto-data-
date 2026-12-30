@@ -6,12 +6,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+ENECHO_HOST = ".".join(["www", "enecho", "meti", "go", "jp"])
 ENECHO_PAGE = (
-    "https://"
-    + "www."
-    + "enecho."
-    + "meti.go.jp"
-    + "/statistics/petroleum_and_lpgas/pl007/results.html"
+    f"https://{ENECHO_HOST}"
+    "/statistics/petroleum_and_lpgas/pl007/results.html"
 )
 
 
@@ -56,11 +54,17 @@ def col_index(cell_ref: str) -> int:
 
 
 def serial_to_iso(raw: str) -> str | None:
+    s = (raw or "").strip()
+    m = re.fullmatch(r"(\d{4})[./年-](\d{1,2})[./月-](\d{1,2})日?", s)
+    if m:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1985 <= y <= 2035 and 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
     try:
-        n = int(round(float(raw)))
+        n = int(round(float(s)))
     except ValueError:
         return None
-    if 35000 <= n <= 60000:
+    if 32000 <= n <= 60000:
         return (dt.date(1899, 12, 30) + dt.timedelta(days=n)).isoformat()
     return None
 
@@ -69,7 +73,9 @@ def local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def read_pref_rows(xlsx_bytes: bytes, log_sheets: bool = False) -> list[dict[int, str]]:
+def read_workbook_sheets(
+    xlsx_bytes: bytes,
+) -> list[tuple[str, list[dict[int, str]]]]:
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
         shared: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
@@ -91,58 +97,68 @@ def read_pref_rows(xlsx_bytes: bytes, log_sheets: bool = False) -> list[dict[int
             if "Id" in r.attrib and "Target" in r.attrib
         }
 
-        if log_sheets:
-            names = [
-                el.attrib.get("name", "")
-                for el in wb.iter()
-                if local_tag(el.tag) == "sheet"
-            ]
-            print("ENECHO sheets:", names)
-
-        chosen = ""
+        sheets: list[tuple[str, list[dict[int, str]]]] = []
         for el in wb.iter():
             if local_tag(el.tag) != "sheet":
                 continue
-            if "都道府県" in el.attrib.get("name", ""):
-                for k, v in el.attrib.items():
-                    if k.endswith("}id") or k == "id":
-                        chosen = targets.get(v, "")
-                        break
-                if chosen:
+            sheet_name = el.attrib.get("name", "")
+            target = ""
+            for k, v in el.attrib.items():
+                if k.endswith("}id") or k == "id":
+                    target = targets.get(v, "")
                     break
-        if not chosen:
-            return []
-        if not chosen.startswith("xl/"):
-            chosen = "xl/" + chosen
-
-        ws = ET.fromstring(zf.read(chosen))
-        out: list[dict[int, str]] = []
-        for row in ws.iter():
-            if local_tag(row.tag) != "row":
+            if not target:
                 continue
-            item: dict[int, str] = {}
-            for cell in row:
-                if local_tag(cell.tag) != "c":
+            if not target.startswith("xl/"):
+                target = "xl/" + target
+            if target not in zf.namelist():
+                continue
+
+            ws = ET.fromstring(zf.read(target))
+            rows: list[dict[int, str]] = []
+            for row in ws.iter():
+                if local_tag(row.tag) != "row":
                     continue
-                ref = cell.attrib.get("r", "")
-                cidx = col_index(ref) if ref else len(item)
-                ctype = cell.attrib.get("t", "")
-                val = ""
-                for ch in cell:
-                    tag = local_tag(ch.tag)
-                    if tag == "v" and ch.text:
-                        val = shared[int(ch.text)] if ctype == "s" else ch.text
-                    elif tag == "is":
-                        val = "".join(
-                            t.text or ""
-                            for t in ch.iter()
-                            if local_tag(t.tag) == "t"
-                        )
-                if val.strip():
-                    item[cidx] = val.strip()
-            if item:
-                out.append(item)
-        return out
+                item: dict[int, str] = {}
+                for cell in row:
+                    if local_tag(cell.tag) != "c":
+                        continue
+                    ref = cell.attrib.get("r", "")
+                    cidx = col_index(ref) if ref else len(item)
+                    ctype = cell.attrib.get("t", "")
+                    val = ""
+                    for ch in cell:
+                        tag = local_tag(ch.tag)
+                        if tag == "v" and ch.text:
+                            val = (
+                                shared[int(ch.text)]
+                                if ctype == "s"
+                                else ch.text
+                            )
+                        elif tag == "is":
+                            val = "".join(
+                                t.text or ""
+                                for t in ch.iter()
+                                if local_tag(t.tag) == "t"
+                            )
+                    if val.strip():
+                        item[cidx] = val.strip()
+                if item:
+                    rows.append(item)
+            sheets.append((sheet_name, rows))
+        return sheets
+
+def detect_fuel_id(text: str) -> str | None:
+    s = re.sub(r"\s+", "", text or "")
+    if "ハイオク" in s:
+        return "high_octane"
+    if "レギュラー" in s:
+        return "regular_gas"
+    if "軽油" in s:
+        return "diesel"
+    if "灯油" in s:
+        return "kerosene"
+    return None
 
 
 def make_item(
@@ -168,26 +184,129 @@ def make_item(
     }
 
 
-def parse_xlsx_snapshot(
-    data: bytes,
+def extract_weekly_history(
+    xlsx_bytes: bytes,
     pref_codes: dict[str, str],
-    log_sheets: bool = False,
+) -> dict[str, dict[str, dict[str, tuple[str, float]]]]:
+    history_map: dict[str, dict[str, dict[str, tuple[str, float]]]] = {}
+    sheets = read_workbook_sheets(xlsx_bytes)
+    print("ENECHO weekly sheets:", [name for name, _ in sheets])
+
+    for sheet_name, rows in sheets:
+        if len(rows) < 5:
+            continue
+        sheet_fuel = detect_fuel_id(sheet_name)
+        header_text = " ".join(v for r in rows[:8] for v in r.values())
+        default_fuel = sheet_fuel or detect_fuel_id(header_text)
+
+        col_targets: dict[int, tuple[str, str]] = {}
+        for r in rows[:12]:
+            for col, text in r.items():
+                fuel_id = detect_fuel_id(text) or default_fuel
+                pref = normalize_pref(text, pref_codes)
+                if fuel_id and pref:
+                    col_targets[col] = (pref, fuel_id)
+                elif fuel_id and not pref and col not in col_targets:
+                    col_targets[col] = ("00", fuel_id)
+
+        if not col_targets:
+            continue
+
+        for r in rows:
+            iso = None
+            date_col = None
+            for col in sorted(r.keys())[:4]:
+                cand = serial_to_iso(r[col])
+                if cand:
+                    iso = cand
+                    date_col = col
+                    break
+            if not iso or date_col is None:
+                continue
+            ym = iso[:7]
+            for col, (code, fuel_id) in col_targets.items():
+                if col == date_col or col not in r:
+                    continue
+                try:
+                    val = round(float(r[col].replace(",", "")), 1)
+                except ValueError:
+                    continue
+                if fuel_id == "kerosene":
+                    if not (300.0 <= val <= 8000.0):
+                        continue
+                else:
+                    if not (50.0 <= val <= 500.0):
+                        continue
+                bucket = (
+                    history_map.setdefault(code, {})
+                    .setdefault(fuel_id, {})
+                )
+                prev = bucket.get(ym)
+                if prev is None or iso >= prev[0]:
+                    bucket[ym] = (iso, val)
+
+    return history_map
+
+def fetch_enecho_fuel(
+    pref_codes: dict[str, str],
+    history_limit: int = 36,
 ) -> tuple[str | None, dict[str, dict[str, dict]]]:
-    if data[:2] != b"PK":
-        return None, {}
-    rows = read_pref_rows(data, log_sheets=log_sheets)
-    if not rows:
+    hdr = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+        "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",
+        "Referer": ENECHO_PAGE,
+    }
+    req = urllib.request.Request(ENECHO_PAGE, headers=hdr)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        page = resp.read().decode("utf-8", errors="ignore")
+
+    found = list(
+        dict.fromkeys(
+            re.findall(
+                r'href=["\']([^"\']*\.xlsx)["\']',
+                page,
+                flags=re.IGNORECASE,
+            )
+        )
+    )
+    if not found:
+        print("ENECHO: no xlsx href")
         return None, {}
 
-    as_of = ""
+    latest_url = urllib.parse.urljoin(ENECHO_PAGE, found[0])
+    print("ENECHO target:", latest_url)
+    with urllib.request.urlopen(
+        urllib.request.Request(latest_url, headers=hdr),
+        timeout=20,
+    ) as r:
+        data = r.read()
+    if data[:2] != b"PK":
+        print("ENECHO non-zip:", latest_url, len(data))
+        return None, {}
+
+    sheets = read_workbook_sheets(data)
+    print("ENECHO sheets:", [name for name, _ in sheets])
+    rows: list[dict[int, str]] = []
+    for name, s_rows in sheets:
+        if "都道府県" in name:
+            rows = s_rows
+            break
+    if not rows:
+        print("ENECHO: empty rows")
+        return None, {}
+
+    as_of = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
     for r in rows[:12]:
         dates = [serial_to_iso(v) for v in r.values() if serial_to_iso(v)]
         if dates:
             as_of = max(dates)
-    if not as_of:
-        as_of = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
 
-    parsed: dict[str, dict[str, dict]] = {}
+    result: dict[str, dict[str, dict]] = {}
     for r in rows:
         label_col = None
         code = ""
@@ -209,96 +328,40 @@ def parse_xlsx_snapshot(
                 continue
         if len(nums) < 8:
             continue
-        parsed[code] = {
+        result[code] = {
             "high_octane": make_item(nums[0], nums[1], 1.0, "fuel", as_of, "1L"),
             "regular_gas": make_item(nums[2], nums[3], 1.0, "fuel", as_of, "1L"),
             "diesel": make_item(nums[4], nums[5], 1.0, "fuel", as_of, "1L"),
             "kerosene": make_item(nums[6], nums[7], 18.0, "kerosene", as_of, "18L"),
         }
-    return as_of, parsed
 
-
-def fetch_enecho_fuel(
-    pref_codes: dict[str, str],
-    max_files: int = 180,
-    history_limit: int = 36,
-) -> tuple[str | None, dict[str, dict[str, dict]]]:
-    hdr = {
-        "User-Agent": (
-            "Mozilla/5.0 (X11; Linux x86_64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/131.0.0.0 Safari/537.36"
-        ),
-        "Accept": "*/*",
-        "Accept-Language": "ja,en-US;q=0.8,en;q=0.6",
-        "Referer": ENECHO_PAGE,
-    }
-    req = urllib.request.Request(ENECHO_PAGE, headers=hdr)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        page = resp.read().decode("utf-8", errors="ignore")
-
-    found = re.findall(
-        r'href=["\']([^"\']*\.xlsx)["\']',
-        page,
-        flags=re.IGNORECASE,
-    )
-    if not found:
-        print("ENECHO: no xlsx href")
-        return None, {}
-
-    xlsx_urls = list(
-        dict.fromkeys(urllib.parse.urljoin(ENECHO_PAGE, href) for href in found)
-    )[:max_files]
-    print("ENECHO xlsx links found:", len(found), "fetching:", len(xlsx_urls))
-
-    latest_as_of = ""
-    latest_result: dict[str, dict[str, dict]] = {}
-    # history_map[code][item_id][ym] = (as_of, price_yen)
     history_map: dict[str, dict[str, dict[str, tuple[str, float]]]] = {}
-
-    for idx, xlsx_url in enumerate(xlsx_urls):
+    for href in found[1:3]:
+        hist_url = urllib.parse.urljoin(ENECHO_PAGE, href)
         try:
             with urllib.request.urlopen(
-                urllib.request.Request(xlsx_url, headers=hdr),
-                timeout=20,
-            ) as r:
-                data = r.read()
-            snap_as_of, snap = parse_xlsx_snapshot(
-                data,
-                pref_codes,
-                log_sheets=(idx == 0),
-            )
+                urllib.request.Request(hist_url, headers=hdr),
+                timeout=30,
+            ) as hr:
+                hdata = hr.read()
+            if hdata[:2] == b"PK":
+                print("ENECHO weekly target:", hist_url, "bytes:", len(hdata))
+                history_map = extract_weekly_history(hdata, pref_codes)
+                if history_map:
+                    break
         except Exception as exc:
-            print(f"ENECHO skip [{idx}] {xlsx_url}: {exc}")
-            continue
+            print("ENECHO weekly skipped:", hist_url, exc)
 
-        if not snap_as_of or not snap:
-            continue
-
-        if snap_as_of >= latest_as_of:
-            latest_as_of = snap_as_of
-            latest_result = snap
-
-        ym = snap_as_of[:7]
-        for code, items in snap.items():
-            code_bucket = history_map.setdefault(code, {})
-            for item_id, item_obj in items.items():
-                price = item_obj.get("priceYen")
-                if price is None:
-                    continue
-                month_bucket = code_bucket.setdefault(item_id, {})
-                existing = month_bucket.get(ym)
-                if existing is None or snap_as_of >= existing[0]:
-                    month_bucket[ym] = (snap_as_of, price)
-
-    if not latest_result:
-        print("ENECHO: empty parsed snapshots")
-        return None, {}
-
-    for code, items in latest_result.items():
-        code_bucket = history_map.get(code, {})
+    curr_ym = as_of[:7]
+    for code, items in result.items():
         for item_id, item_obj in items.items():
-            month_bucket = code_bucket.get(item_id, {})
+            month_bucket = dict(
+                history_map.get(code, {}).get(item_id)
+                or history_map.get("00", {}).get(item_id)
+                or {}
+            )
+            if item_obj.get("priceYen") is not None:
+                month_bucket[curr_ym] = (as_of, item_obj["priceYen"])
             item_obj["history"] = [
                 {"date": ym, "priceYen": month_bucket[ym][1]}
                 for ym in sorted(month_bucket.keys())[-history_limit:]
@@ -306,10 +369,10 @@ def fetch_enecho_fuel(
 
     print(
         "ENECHO regions:",
-        len(latest_result),
+        len(result),
         "asOf:",
-        latest_as_of,
+        as_of,
         "chiba_history_len:",
-        len(latest_result.get("12", {}).get("regular_gas", {}).get("history", [])),
+        len(result.get("12", {}).get("regular_gas", {}).get("history", [])),
     )
-    return latest_as_of, latest_result
+    return as_of, result
