@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 ENECHO_PAGE = (
-    "https://www.enecho.meti.go.jp"
+    "https://meti.go.jp"
     "/statistics/petroleum_and_lpgas/pl007/results.html"
 )
 
@@ -66,7 +66,7 @@ def local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def read_pref_rows(xlsx_bytes: bytes) -> list[dict[int, str]]:
+def read_pref_rows(xlsx_bytes: bytes, log_sheets: bool = False) -> list[dict[int, str]]:
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as zf:
         shared: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
@@ -88,12 +88,14 @@ def read_pref_rows(xlsx_bytes: bytes) -> list[dict[int, str]]:
             if "Id" in r.attrib and "Target" in r.attrib
         }
 
-        names = [
-            el.attrib.get("name", "")
-            for el in wb.iter()
-            if local_tag(el.tag) == "sheet"
-        ]
-        print("ENECHO sheets:", names)
+        if log_sheets:
+            names = [
+                el.attrib.get("name", "")
+                for el in wb.iter()
+                if local_tag(el.tag) == "sheet"
+            ]
+            print("ENECHO sheets:", names)
+
         chosen = ""
         for el in wb.iter():
             if local_tag(el.tag) != "sheet":
@@ -162,8 +164,61 @@ def make_item(
         "asOf": as_of,
     }
 
+
+def parse_xlsx_snapshot(
+    data: bytes,
+    pref_codes: dict[str, str],
+    log_sheets: bool = False,
+) -> tuple[str | None, dict[str, dict[str, dict]]]:
+    if data[:2] != b"PK":
+        return None, {}
+    rows = read_pref_rows(data, log_sheets=log_sheets)
+    if not rows:
+        return None, {}
+
+    as_of = ""
+    for r in rows[:12]:
+        dates = [serial_to_iso(v) for v in r.values() if serial_to_iso(v)]
+        if dates:
+            as_of = max(dates)
+    if not as_of:
+        as_of = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
+
+    parsed: dict[str, dict[str, dict]] = {}
+    for r in rows:
+        label_col = None
+        code = ""
+        for col in sorted(r.keys()):
+            cand = normalize_pref(r.get(col, ""), pref_codes)
+            if cand:
+                label_col = col
+                code = cand
+                break
+        if label_col is None or not code:
+            continue
+        nums: list[float] = []
+        for col in sorted(r.keys()):
+            if col <= label_col:
+                continue
+            try:
+                nums.append(float(r[col].replace(",", "")))
+            except ValueError:
+                continue
+        if len(nums) < 8:
+            continue
+        parsed[code] = {
+            "high_octane": make_item(nums[0], nums[1], 1.0, "fuel", as_of, "1L"),
+            "regular_gas": make_item(nums[2], nums[3], 1.0, "fuel", as_of, "1L"),
+            "diesel": make_item(nums[4], nums[5], 1.0, "fuel", as_of, "1L"),
+            "kerosene": make_item(nums[6], nums[7], 18.0, "kerosene", as_of, "18L"),
+        }
+    return as_of, parsed
+
+
 def fetch_enecho_fuel(
     pref_codes: dict[str, str],
+    max_files: int = 180,
+    history_limit: int = 36,
 ) -> tuple[str | None, dict[str, dict[str, dict]]]:
     hdr = {
         "User-Agent": (
@@ -188,57 +243,70 @@ def fetch_enecho_fuel(
         print("ENECHO: no xlsx href")
         return None, {}
 
-    xlsx_url = urllib.parse.urljoin(ENECHO_PAGE, found[0])
-    print("ENECHO target:", xlsx_url)
-    with urllib.request.urlopen(
-        urllib.request.Request(xlsx_url, headers=hdr),
-        timeout=20,
-    ) as r:
-        data = r.read()
-    if data[:2] != b"PK":
-        print("ENECHO non-zip:", xlsx_url, r.status, len(data))
+    xlsx_urls = list(
+        dict.fromkeys(urllib.parse.urljoin(ENECHO_PAGE, href) for href in found)
+    )[:max_files]
+    print("ENECHO xlsx links found:", len(found), "fetching:", len(xlsx_urls))
+
+    latest_as_of = ""
+    latest_result: dict[str, dict[str, dict]] = {}
+    # history_map[code][item_id][ym] = (as_of, price_yen)
+    history_map: dict[str, dict[str, dict[str, tuple[str, float]]]] = {}
+
+    for idx, xlsx_url in enumerate(xlsx_urls):
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(xlsx_url, headers=hdr),
+                timeout=20,
+            ) as r:
+                data = r.read()
+            snap_as_of, snap = parse_xlsx_snapshot(
+                data,
+                pref_codes,
+                log_sheets=(idx == 0),
+            )
+        except Exception as exc:
+            print(f"ENECHO skip [{idx}] {xlsx_url}: {exc}")
+            continue
+
+        if not snap_as_of or not snap:
+            continue
+
+        if snap_as_of >= latest_as_of:
+            latest_as_of = snap_as_of
+            latest_result = snap
+
+        ym = snap_as_of[:7]
+        for code, items in snap.items():
+            code_bucket = history_map.setdefault(code, {})
+            for item_id, item_obj in items.items():
+                price = item_obj.get("priceYen")
+                if price is None:
+                    continue
+                month_bucket = code_bucket.setdefault(item_id, {})
+                existing = month_bucket.get(ym)
+                if existing is None or snap_as_of >= existing[0]:
+                    month_bucket[ym] = (snap_as_of, price)
+
+    if not latest_result:
+        print("ENECHO: empty parsed snapshots")
         return None, {}
 
-    rows = read_pref_rows(data)
-    if not rows:
-        print("ENECHO: empty rows")
-        return None, {}
+    for code, items in latest_result.items():
+        code_bucket = history_map.get(code, {})
+        for item_id, item_obj in items.items():
+            month_bucket = code_bucket.get(item_id, {})
+            item_obj["history"] = [
+                {"date": ym, "priceYen": month_bucket[ym][1]}
+                for ym in sorted(month_bucket.keys())[-history_limit:]
+            ]
 
-    as_of = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
-    for r in rows[:12]:
-        dates = [serial_to_iso(v) for v in r.values() if serial_to_iso(v)]
-        if dates:
-            as_of = max(dates)
-
-    result: dict[str, dict[str, dict]] = {}
-    for r in rows:
-        label_col = None
-        code = ""
-        for col in sorted(r.keys()):
-            cand = normalize_pref(r.get(col, ""), pref_codes)
-            if cand:
-                label_col = col
-                code = cand
-                break
-        if label_col is None or not code:
-            continue
-        nums: list[float] = []
-        for col in sorted(r.keys()):
-            if col <= label_col:
-                continue
-            try:
-                nums.append(float(r[col].replace(",", "")))
-            except ValueError:
-                continue
-        if len(nums) < 8:
-            continue
-        result[code] = {
-            "high_octane": make_item(nums[0], nums[1], 1.0, "fuel", as_of, "1L"),
-            "regular_gas": make_item(nums[2], nums[3], 1.0, "fuel", as_of, "1L"),
-            "diesel": make_item(nums[4], nums[5], 1.0, "fuel", as_of, "1L"),
-            "kerosene": make_item(nums[6], nums[7], 18.0, "kerosene", as_of, "18L"),
-        }
-    print("ENECHO regions:", len(result), "asOf:", as_of)
-    print("ENECHO chiba:", result.get("12"))
-
-    return as_of, result
+    print(
+        "ENECHO regions:",
+        len(latest_result),
+        "asOf:",
+        latest_as_of,
+        "chiba_history_len:",
+        len(latest_result.get("12", {}).get("regular_gas", {}).get("history", [])),
+    )
+    return latest_as_of, latest_result
