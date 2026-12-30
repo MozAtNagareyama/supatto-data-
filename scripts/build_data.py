@@ -33,7 +33,8 @@ def load_tokyo_weekly_safe() -> dict | None:
     return None
 
 
-WEEKLY_OVERLAY_CATEGORIES = {"vegetable"}
+WEEKLY_OVERLAY_CATEGORIES = {"vegetable", "fish"}
+
 
 def merge_entry(prev_entry: dict | None, new_entry: dict) -> dict:
     merged = dict(prev_entry or {})
@@ -41,6 +42,19 @@ def merge_entry(prev_entry: dict | None, new_entry: dict) -> dict:
         if v is not None or k not in merged:
             merged[k] = v
     return merged
+
+
+def _pick_weekly_as_of(default_as_of, category: str | None) -> str | None:
+    if isinstance(default_as_of, str) and default_as_of:
+        return default_as_of
+    if isinstance(default_as_of, dict):
+        key = "yasai" if category == "vegetable" else "suisan"
+        val = default_as_of.get(key)
+        if isinstance(val, str) and val:
+            return val
+        vals = [v for v in default_as_of.values() if isinstance(v, str) and v]
+        return max(vals) if vals else None
+    return None
 
 
 def apply_tokyo_weekly_overlay(
@@ -62,7 +76,8 @@ def apply_tokyo_weekly_overlay(
     for item in iterable:
         if not isinstance(item, dict):
             continue
-        if item.get("category") not in WEEKLY_OVERLAY_CATEGORIES:
+        category = item.get("category")
+        if category not in WEEKLY_OVERLAY_CATEGORIES:
             continue
         item_id = item.get("id") or item.get("itemId")
         w = weekly_items.get(item_id)
@@ -70,8 +85,8 @@ def apply_tokyo_weekly_overlay(
             for key in ("trend", "forecastPct", "arrivalSurge"):
                 if key in w and w[key] is not None:
                     item[key] = w[key]
-            as_of = w.get("asOf") or weekly_default_as_of
-            if as_of:
+            as_of = w.get("asOf") or _pick_weekly_as_of(weekly_default_as_of, category)
+            if isinstance(as_of, str) and as_of:
                 item["weeklyAsOf"] = as_of
         elif item_id in prev_items and isinstance(prev_items[item_id], dict):
             prev_item = prev_items[item_id]
@@ -338,7 +353,9 @@ def main() -> None:
 
     weekly_data = load_tokyo_weekly_safe()
     if weekly_data and weekly_data.get("asOf"):
-        sources_as_of["vegetableWeekly"] = weekly_data["asOf"]
+        resolved_weekly_as_of = _pick_weekly_as_of(weekly_data["asOf"], "vegetable")
+        if resolved_weekly_as_of:
+            sources_as_of["vegetableWeekly"] = resolved_weekly_as_of
 
     meta = {
         "schemaVersion": "1.3",
