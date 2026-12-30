@@ -7,8 +7,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 ENECHO_PAGE = (
-    "https://meti.go.jp"
-    "/statistics/petroleum_and_lpgas/pl007/results.html"
+    "https://"
+    + "www."
+    + "enecho."
+    + "meti.go.jp"
+    + "/statistics/petroleum_and_lpgas/pl007/results.html"
 )
 
 
