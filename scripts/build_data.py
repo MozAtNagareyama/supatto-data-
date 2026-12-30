@@ -33,6 +33,16 @@ def load_tokyo_weekly_safe() -> dict | None:
     return None
 
 
+WEEKLY_OVERLAY_CATEGORIES = {"vegetable"}
+
+def merge_entry(prev_entry: dict | None, new_entry: dict) -> dict:
+    merged = dict(prev_entry or {})
+    for k, v in new_entry.items():
+        if v is not None or k not in merged:
+            merged[k] = v
+    return merged
+
+
 def apply_tokyo_weekly_overlay(
     region_payload: dict,
     weekly: dict | None,
@@ -44,6 +54,7 @@ def apply_tokyo_weekly_overlay(
     )
 
     weekly_items = (weekly or {}).get("items", {})
+    weekly_default_as_of = (weekly or {}).get("asOf")
     prev_items = (prev_region_payload or {}).get("items", {})
     items_obj = region_payload.get("items")
     iterable = items_obj.values() if isinstance(items_obj, dict) else (items_obj or [])
@@ -51,19 +62,23 @@ def apply_tokyo_weekly_overlay(
     for item in iterable:
         if not isinstance(item, dict):
             continue
+        if item.get("category") not in WEEKLY_OVERLAY_CATEGORIES:
+            continue
         item_id = item.get("id") or item.get("itemId")
-        if item_id in weekly_items:
-            w = weekly_items[item_id]
-            item["trend"] = w["trend"]
-            item["forecastPct"] = w["forecastPct"]
-            item["arrivalSurge"] = w["arrivalSurge"]
-            item["weeklyAsOf"] = w["asOf"]
+        w = weekly_items.get(item_id)
+        if isinstance(w, dict):
+            for key in ("trend", "forecastPct", "arrivalSurge"):
+                if key in w and w[key] is not None:
+                    item[key] = w[key]
+            as_of = w.get("asOf") or weekly_default_as_of
+            if as_of:
+                item["weeklyAsOf"] = as_of
         elif item_id in prev_items and isinstance(prev_items[item_id], dict):
             prev_item = prev_items[item_id]
             for key in ("trend", "forecastPct", "arrivalSurge", "weeklyAsOf"):
                 if key in prev_item:
                     item[key] = prev_item[key]
-
+                    
 PREFECTURES = [
     ("00", "全国"),
     ("01", "北海道"), ("02", "青森県"), ("03", "岩手県"), ("04", "宮城県"),
@@ -158,12 +173,22 @@ def load_json_or_none(path: Path):
 
 
 def decode_html(raw: bytes) -> str:
-    for enc in ("utf-8", "cp932", "shift_jis"):
+    head = raw[:2048].decode("ascii", errors="ignore")
+    m = re.search(r"charset\s*=\s*['\"]?([a-zA-Z0-9_-]+)", head, flags=re.IGNORECASE)
+    candidates = []
+    if m:
+        cs = m.group(1).lower()
+        if cs in ("shift_jis", "shift-jis", "sjis", "x-sjis"):
+            candidates.append("cp932")
+        else:
+            candidates.append(cs)
+    candidates.extend(["cp932", "utf-8", "shift_jis"])
+    for enc in dict.fromkeys(candidates):
         try:
             return raw.decode(enc)
-        except UnicodeDecodeError:
+        except (LookupError, UnicodeDecodeError):
             continue
-    return raw.decode("utf-8", errors="ignore")
+    return raw.decode("cp932", errors="ignore")
 
 
 def parse_fx_rows(text: str) -> list[tuple[str, float]]:
@@ -184,44 +209,63 @@ def parse_fx_rows(text: str) -> list[tuple[str, float]]:
         if not m:
             continue
         iso = f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-        nums = []
-        for cell in cells[1:]:
-            cleaned = cell.replace(",", "")
-            if re.fullmatch(r"\d{2,3}(?:\.\d+)?", cleaned):
-                val = float(cleaned)
-                if 50.0 <= val <= 300.0:
-                    nums.append(val)
-        if nums:
-            by_date[iso] = nums[1] if len(nums) >= 2 else nums[0]
+        cleaned = cells[1].replace(",", "")
+        if re.fullmatch(r"\d{2,3}(?:\.\d+)?", cleaned):
+            val = float(cleaned)
+            if 50.0 <= val <= 300.0:
+                by_date[iso] = val
     return sorted(by_date.items())
 
+def build_monthly_history(series: list[tuple[str, float]], limit: int = 36) -> list[dict]:
+    by_month: dict[str, float] = {}
+    for iso_date, rate in series:
+        by_month[iso_date[:7]] = round(rate, 2)
+    return [
+        {"date": ym, "priceYen": by_month[ym]}
+        for ym in sorted(by_month.keys())[-limit:]
+    ]
+
+
+def merge_monthly_history(
+    prev_item: dict | None,
+    as_of: str | None,
+    price_yen: float | None,
+    limit: int = 36,
+) -> list[dict]:
+    by_month: dict[str, float] = {}
+    for point in (prev_item or {}).get("history") or []:
+        if isinstance(point, dict) and point.get("date") and point.get("priceYen") is not None:
+            by_month[str(point["date"])[:7]] = point["priceYen"]
+    if as_of and price_yen is not None and re.match(r"^\d{4}-\d{2}", str(as_of)):
+        by_month[str(as_of)[:7]] = price_yen
+    return [
+        {"date": ym, "priceYen": by_month[ym]}
+        for ym in sorted(by_month.keys())[-limit:]
+    ]
 
 def fetch_boj_fx_usd_jpy() -> dict | None:
     headers = {"User-Agent": "SupattoDataBuilder/1.3 (+https://github.com)"}
-    sources = (
-        ("boj_fxdaily", BOJ_FX_RECENT_URL),
-        ("FM08'FXERD04", BOJ_FX_DAILY_URL),
-    )
-    for source_name, url in sources:
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                series = parse_fx_rows(decode_html(resp.read()))
-            print(f"BOJ source {source_name}: {len(series)} rows")
-            if len(series) >= 5:
-                latest_date, latest_rate = series[-1]
-                avg5 = sum(r for _, r in series[-5:]) / 5.0
-                change_pct = clamp_forecast_pct(((latest_rate - avg5) / avg5) * 100.0)
-                return {
-                    "seriesCode": source_name,
-                    "rate": round(latest_rate, 2),
-                    "avg5d": round(avg5, 2),
-                    "change5dPct": change_pct,
-                    "trend": fx_trend_from_pct(change_pct),
-                    "asOf": latest_date,
-                }
-        except Exception as exc:
-            print(f"BOJ source {source_name} error: {exc}")
+    try:
+        req = urllib.request.Request(BOJ_FX_DAILY_URL, headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+        raw = resp.read()
+        series = parse_fx_rows(raw.decode("cp932", errors="ignore"))
+        print(f"BOJ source FM08'FXERD04: {len(series)} rows")
+        if len(series) >= 5:
+            latest_date, latest_rate = series[-1]
+            avg5 = sum(r for _, r in series[-5:]) / 5.0
+            change_pct = clamp_forecast_pct(((latest_rate - avg5) / avg5) * 100.0)
+            return {
+                "seriesCode": "FM08'FXERD04",
+                "rate": round(latest_rate, 2),
+                "avg5d": round(avg5, 2),
+                "change5dPct": change_pct,
+                "trend": fx_trend_from_pct(change_pct),
+                "asOf": latest_date,
+                "history": build_monthly_history(series, 36),
+            }
+    except Exception as exc:
+        print(f"BOJ source FM08'FXERD04 error: {exc}")
     return None
 
 def main() -> None:
@@ -264,7 +308,7 @@ def main() -> None:
         fx_data = prev_meta.get(
             "fxUsdJpy",
             {
-                "seriesCode": "boj_fxdaily",
+                "seriesCode": "FM08'FXERD04",
                 "rate": None,
                 "avg5d": None,
                 "change5dPct": 0.0,
@@ -294,7 +338,7 @@ def main() -> None:
 
     weekly_data = load_tokyo_weekly_safe()
     if weekly_data and weekly_data.get("asOf"):
-        sources_as_of["produceWeekly"] = weekly_data["asOf"]
+        sources_as_of["vegetableWeekly"] = weekly_data["asOf"]
 
     meta = {
         "schemaVersion": "1.3",
@@ -320,8 +364,20 @@ def main() -> None:
         for item_id, category, has_daily in ITEMS:
             if item_id in region_fuel:
                 entry = dict(region_fuel[item_id])
+                if not entry.get("history"):
+                    entry["history"] = merge_monthly_history(
+                        prev_items.get(item_id),
+                        entry.get("asOf"),
+                        entry.get("priceYen"),
+                    )
             elif item_id in region_retail:
                 entry = dict(region_retail[item_id])
+                if not entry.get("history"):
+                    entry["history"] = merge_monthly_history(
+                        prev_items.get(item_id),
+                        entry.get("asOf"),
+                        entry.get("priceYen"),
+                    )
             elif item_id in prev_items:
                 entry = dict(prev_items[item_id])
             else:
@@ -336,6 +392,8 @@ def main() -> None:
                     "asOf": today,
                 }
             entry.setdefault("id", item_id)
+            entry.setdefault("category", category)
+            entry.setdefault("hasDaily", has_daily)
             items_payload[item_id] = entry
 
         region_doc = {
