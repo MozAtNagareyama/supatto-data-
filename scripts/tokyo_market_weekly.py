@@ -181,12 +181,20 @@ def infer_as_of(text: str, pdf_url: str) -> str | None:
         return max(dates)
     m_week = WEEK_FROM_TEXT_RE.search(text)
     if m_week:
-        year = int(m_week.group(1))
-        md_list = [
-            f"{year:04d}-{int(md.group(1)):02d}-{int(md.group(2)):02d}"
-            for md in MONTH_DAY_RE.finditer(text[:300])
-            if 1 <= int(md.group(1)) <= 12 and 1 <= int(md.group(2)) <= 31
-        ]
+        week_year = int(m_week.group(1))
+        week_month = int(m_week.group(2))
+        md_list: list[str] = []
+        for md in MONTH_DAY_RE.finditer(text[:300]):
+            m_num = int(md.group(1))
+            d_num = int(md.group(2))
+            if not (1 <= m_num <= 12 and 1 <= d_num <= 31):
+                continue
+            y_num = week_year
+            if week_month == 1 and m_num == 12:
+                y_num -= 1
+            elif week_month == 12 and m_num == 1:
+                y_num += 1
+            md_list.append(f"{y_num:04d}-{m_num:02d}-{d_num:02d}")
         if md_list:
             return max(md_list)
     m_url = DATE_FROM_URL_RE.search(pdf_url)
@@ -240,10 +248,6 @@ def index_to_trend(price_index: float) -> str:
         return "up_slight"
     return "up"
 
-def clamp_forecast_pct(price_index: float) -> float:
-    diff = round(price_index - 100.0, 1)
-    return max(-FORECAST_CLAMP_PCT, min(FORECAST_CLAMP_PCT, diff))
-
 def parse_category_table(
     layout_text: str,
     patterns: dict[str, tuple[str, ...]],
@@ -261,6 +265,10 @@ def parse_category_table(
         for idx, ln in enumerate(lines):
             compact = re.sub(r"\s+", "", ln)
             if not any(alias in compact for alias in aliases):
+                continue
+            if item_id == "mackerel" and any(
+                f"{prefix}{alias}" in compact for prefix in ("塩", "干") for alias in aliases
+            ):
                 continue
             pair = _extract_index_pair(ln, price_before_volume=price_before_volume)
             window_text = ln
