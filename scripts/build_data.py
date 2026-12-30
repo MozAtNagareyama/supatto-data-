@@ -245,18 +245,32 @@ def merge_monthly_history(
     prev_item: dict | None,
     as_of: str | None,
     price_yen: float | None,
+    new_history: list[dict] | None = None,
     limit: int = 36,
 ) -> list[dict]:
     by_month: dict[str, float] = {}
-    for point in (prev_item or {}).get("history") or []:
-        if isinstance(point, dict) and point.get("date") and point.get("priceYen") is not None:
-            by_month[str(point["date"])[:7]] = point["priceYen"]
+    for source in ((prev_item or {}).get("history") or [], new_history or []):
+        for point in source:
+            if (
+                isinstance(point, dict)
+                and point.get("date")
+                and point.get("priceYen") is not None
+            ):
+                by_month[str(point["date"])[:7]] = point["priceYen"]
     if as_of and price_yen is not None and re.match(r"^\d{4}-\d{2}", str(as_of)):
         by_month[str(as_of)[:7]] = price_yen
     return [
         {"date": ym, "priceYen": by_month[ym]}
         for ym in sorted(by_month.keys())[-limit:]
     ]
+
+
+def normalize_retail_as_of(val: str) -> str:
+    m = re.match(r"^(\d{4})00(\d{2})", val)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}"
+    return val
+
 
 def fetch_boj_fx_usd_jpy() -> dict | None:
     headers = {"User-Agent": "SupattoDataBuilder/1.3 (+https://github.com)"}
@@ -349,7 +363,7 @@ def main() -> None:
     except Exception as exc:
         print("ESTAT_RETAIL skipped:", exc)
     if retail_as_of and retail_by_region:
-        sources_as_of["retailStats"] = retail_as_of
+        sources_as_of["retailStats"] = normalize_retail_as_of(str(retail_as_of))
 
     weekly_data = load_tokyo_weekly_safe()
     if weekly_data and weekly_data.get("asOf"):
@@ -381,20 +395,20 @@ def main() -> None:
         for item_id, category, has_daily in ITEMS:
             if item_id in region_fuel:
                 entry = dict(region_fuel[item_id])
-                if not entry.get("history"):
-                    entry["history"] = merge_monthly_history(
-                        prev_items.get(item_id),
-                        entry.get("asOf"),
-                        entry.get("priceYen"),
-                    )
+                entry["history"] = merge_monthly_history(
+                    prev_items.get(item_id),
+                    entry.get("asOf"),
+                    entry.get("priceYen"),
+                    entry.get("history"),
+                )
             elif item_id in region_retail:
                 entry = dict(region_retail[item_id])
-                if not entry.get("history"):
-                    entry["history"] = merge_monthly_history(
-                        prev_items.get(item_id),
-                        entry.get("asOf"),
-                        entry.get("priceYen"),
-                    )
+                entry["history"] = merge_monthly_history(
+                    prev_items.get(item_id),
+                    entry.get("asOf"),
+                    entry.get("priceYen"),
+                    entry.get("history"),
+                )
             elif item_id in prev_items:
                 entry = dict(prev_items[item_id])
             else:
