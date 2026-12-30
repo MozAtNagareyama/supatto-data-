@@ -9,6 +9,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  issues: write
 
 concurrency:
   group: "pages-deploy"
@@ -55,6 +56,45 @@ jobs:
           TZ: Asia/Tokyo
         run: |
           python scripts/build_data.py --prev-dir prev_public --out-dir public
+          
+      - name: Validate generated market JSON
+        id: check_data
+        continue-on-error: true
+        run: |
+          python3 scripts/check_data.py public > check_report.txt 2>&1 || {
+            cat check_report.txt
+            exit 1
+          }
+          cat check_report.txt
+
+      - name: Notify via GitHub Issue on data failure
+        if: steps.check_data.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "[自動検知] マーケットデータ取得エラー"
+        run: |
+          BODY="$(printf 'ワークフロー実行で異常を検知しました。\n\n```\n%s\n```\n\nRun: %s/%s/actions/runs/%s' \
+            "$(cat check_report.txt)" \
+            "${{ github.server_url }}" \
+            "${{ github.repository }}" \
+            "${{ github.run_id }}")"
+          EXISTING="$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi
+
+      - name: Close open data failure Issue on recovery
+        if: steps.check_data.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "[自動検知] マーケットデータ取得エラー"
+        run: |
+          EXISTING="$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING" ]; then
+            gh issue close "$EXISTING" --comment "データ検証が正常に戻ったため自動で閉じました。"
+          fi
 
       - name: Validate generated JSON
         run: |
