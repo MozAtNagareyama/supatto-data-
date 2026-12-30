@@ -89,6 +89,31 @@ RETAIL_SPECS = [
 
 EXCLUDE_WORDS = ("調査終了", "切干", "切り干し", "漬", "缶詰", "冷凍", "ジュース", "ケチャップ", "カレー")
 
+ITEM_UNITS = {
+    "cabbage": "1kg",
+    "onion": "約200g",
+    "carrot": "約150g",
+    "potato": "約150g",
+    "tomato": "約150g",
+    "cucumber": "約100g",
+    "lettuce": "約300g",
+    "chinese_cabbage": "約500g",
+    "daikon": "1kg",
+    "green_onion": "約300g",
+    "beef_domestic": "100g",
+    "beef_imported": "100g",
+    "pork_domestic": "100g",
+    "pork_imported": "100g",
+    "chicken_thigh": "100g",
+    "chicken_breast": "100g(換算)",
+    "salmon": "100g",
+    "mackerel": "100g",
+    "tuna": "100g",
+    "horse_mackerel": "100g",
+    "rice": "5kg",
+    "egg": "1パック(10個)",
+}
+
 def estat_get_json(endpoint: str, params: dict[str, str]) -> dict:
     url = ESTAT_BASE + endpoint + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"User-Agent": "SupattoDataBuilder/1.3"})
@@ -348,6 +373,7 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
         by_region.setdefault(area_code, {})[item_id] = {
             "category": category,
             "hasDaily": has_daily,
+            "unit": ITEM_UNITS.get(item_id, ""),
             "priceYen": latest_price,
             "vsNormalPct": vs_normal,
             "signal": signal_from_vs_normal(vs_normal),
