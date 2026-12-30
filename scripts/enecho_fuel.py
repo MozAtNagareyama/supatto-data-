@@ -353,6 +353,8 @@ def fetch_enecho_fuel(
             print("ENECHO weekly skipped:", hist_url, exc)
 
     curr_ym = as_of[:7]
+    curr_mm = curr_ym[5:7]
+    curr_yyyy = curr_ym[:4]
     for code, items in result.items():
         for item_id, item_obj in items.items():
             month_bucket = dict(
@@ -360,12 +362,36 @@ def fetch_enecho_fuel(
                 or history_map.get("00", {}).get(item_id)
                 or {}
             )
-            if item_obj.get("priceYen") is not None:
-                month_bucket[curr_ym] = (as_of, item_obj["priceYen"])
-            item_obj["history"] = [
+            curr_price = item_obj.get("priceYen")
+            if curr_price is not None:
+                month_bucket[curr_ym] = (as_of, curr_price)
+            hist_list = [
                 {"date": ym, "priceYen": month_bucket[ym][1]}
                 for ym in sorted(month_bucket.keys())[-history_limit:]
             ]
+            item_obj["history"] = hist_list
+
+            # 過去年の同月平均に対する比（estat_retail.py と同じ定義）
+            same_month_past = [
+                p["priceYen"]
+                for p in hist_list
+                if p["date"][5:7] == curr_mm and p["date"][:4] < curr_yyyy
+            ]
+            if curr_price is not None and same_month_past:
+                normal_avg = sum(same_month_past) / len(same_month_past)
+                if normal_avg > 0:
+                    item_obj["vsNormalPct"] = round(
+                        ((curr_price - normal_avg) / normal_avg) * 100.0,
+                        1,
+                    )
+
+            # 直近の前月比を -25.0〜+25.0 に収めて設定
+            if len(hist_list) >= 2 and hist_list[-2]["priceYen"] > 0:
+                mom = (
+                    (hist_list[-1]["priceYen"] - hist_list[-2]["priceYen"])
+                    / hist_list[-2]["priceYen"]
+                ) * 100.0
+                item_obj["forecastPct"] = round(max(-25.0, min(25.0, mom)), 1)
 
     print(
         "ENECHO regions:",
