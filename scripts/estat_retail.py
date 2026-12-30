@@ -359,9 +359,9 @@ def fetch_estat_retail() -> tuple[str | None, dict[str, dict[str, dict]]]:
                 mom_pct = round(((latest_price - prev_price) / prev_price) * 100.0, 2)
 
         clamped_pct = (
-            round(max(-25.0, min(25.0, mom_pct)), 2)
-            if (has_daily and mom_pct is not None)
-            else (0.0 if has_daily else None)
+            round(max(-25.0, min(25.0, mom_pct)), 1)
+            if mom_pct is not None
+            else None
         )
 
         history = []
