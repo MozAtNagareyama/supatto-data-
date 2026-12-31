@@ -239,6 +239,12 @@ def build_monthly_history(series: list[tuple[str, float]], limit: int = 36) -> l
         {"date": ym, "priceYen": by_month[ym]}
         for ym in sorted(by_month.keys())[-limit:]
     ]
+    
+def build_daily_history(series: list[tuple[str, float]], limit: int = 30) -> list[dict]:
+    return [
+        {"date": iso_date, "priceYen": round(rate, 2)}
+        for iso_date, rate in series[-limit:]
+    ]
 
 
 def merge_monthly_history(
@@ -291,7 +297,7 @@ def fetch_boj_fx_usd_jpy() -> dict | None:
                 "change5dPct": change_pct,
                 "trend": fx_trend_from_pct(change_pct),
                 "asOf": latest_date,
-                "history": build_monthly_history(series, 36),
+                "history": build_daily_history(series, 30),
             }
     except Exception as exc:
         print(f"BOJ source FM08'FXERD04 error: {exc}")
