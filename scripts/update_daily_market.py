@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""東京都中央卸売市場日報CSVから日別卸売価格を取得し、public/ に追記する."""
+"""東京都オープンデータカタログから卸売市場日報CSVを取得し、public/ に追記する."""
 
 from __future__ import annotations
 
@@ -8,22 +8,18 @@ import csv
 import datetime as dt
 import io
 import json
+import re
 import sys
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 JST = dt.timezone(dt.timedelta(hours=9))
-_HOST_PARTS = ("shijou-nippo", "metro", "tokyo", "lg", "jp")
-_HOST = ".".join(_HOST_PARTS)
-BASE_URLS = (
-    f"https://{_HOST}/SN",
-    f"http://{_HOST}/SN",
+CKAN_SEARCH_URL = (
+    "https://tokyo.lg.jp"
 )
-
-SEI_FILE = "Sei_K1.csv"
-SUI_FILE = "Sui_K1.csv"
 
 ITEM_MATCHERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "daikon": ("Sei", ("だいこん", "ダイコン", "大根", "青首")),
@@ -42,10 +38,10 @@ ITEM_MATCHERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "salmon": ("Sui", ("さけ", "サケ", "鮭", "しろさけ", "ぎんざけ")),
 }
 
-MAX_DAYS_BACK = 14
-RECHECK_RECENT_DAYS = 2
 KEEP_DAILY_POINTS = 30
-TIMEOUT_SEC = 5
+TIMEOUT_SEC = 20
+USER_AGENT = "SupattoDataBot/1.3"
+DATE_RE = re.compile(r"(20\d{2})[./年_-]?(\d{1,2})[./月_-]?(\d{1,2})")
 
 
 def load_json_or_none(path: Path) -> dict | None:
@@ -58,26 +54,24 @@ def load_json_or_none(path: Path) -> dict | None:
         return None
 
 
-def fetch_csv_text(url: str) -> tuple[str | None, bool]:
-    """戻り値: (本文またはNone, 通信障害で打ち切るべきか)."""
-    req = urllib.request.Request(url, headers={"User-Agent": "SupattoDataBot/1.3"})
+def http_get_bytes(url: str) -> bytes | None:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
-            if not (200 <= resp.status < 300):
-                return None, False
-            raw = resp.read()
-    except urllib.error.HTTPError:
-        return None, False
-    except (urllib.error.URLError, TimeoutError) as exc:
-        print(f"[DAILY] network error: {url} ({exc})", flush=True)
-        return None, True
+            if 200 <= resp.status < 300:
+                return resp.read()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
+        print(f"[DAILY] fetch error: {url} ({exc})", flush=True)
+    return None
 
+
+def decode_csv(raw: bytes) -> str | None:
     for enc in ("cp932", "utf-8-sig", "utf-8"):
         try:
-            return raw.decode(enc), False
+            return raw.decode(enc)
         except UnicodeDecodeError:
             continue
-    return None, False
+    return None
 
 
 def parse_number(cell: str) -> float | None:
@@ -91,11 +85,73 @@ def parse_number(cell: str) -> float | None:
     return val if val > 0 else None
 
 
+def parse_iso_date(cell: str) -> str | None:
+    s = unicodedata.normalize("NFKC", cell).strip()
+    m = DATE_RE.search(s)
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if 2020 <= y <= 2035 and 1 <= mo <= 12 and 1 <= d <= 31:
+        return f"{y:04d}-{mo:02d}-{d:02d}"
+    return None
+def discover_csv_resources() -> list[tuple[str, str, str]]:
+    """戻り値: [(種別 'Sei'|'Sui', resource_url, fallback_date), ...]."""
+    params = urllib.parse.urlencode(
+        {
+            "q": "日報",
+            "fq": "organization:t000013",
+            "rows": "30",
+            "sort": "metadata_modified desc",
+        }
+    )
+    raw = http_get_bytes(f"{CKAN_SEARCH_URL}?{params}")
+    if not raw:
+        return []
+
+    payload = json.loads(raw.decode("utf-8", errors="replace"))
+    datasets = (payload.get("result") or {}).get("results") or []
+    print(f"[DAILY] ckan datasets found: {len(datasets)}", flush=True)
+
+    picked: list[tuple[str, str, str]] = []
+    seen_urls: set[str] = set()
+    for ds in datasets:
+        ds_title = str(ds.get("title") or "")
+        for res in ds.get("resources") or []:
+            fmt = str(res.get("format") or "").upper()
+            url = str(res.get("url") or "").strip()
+            name = str(res.get("name") or "")
+            if not url or url in seen_urls:
+                continue
+            if fmt != "CSV" and not url.lower().endswith(".csv"):
+                continue
+            combined = f"{ds_title} {name} {url}"
+            if (
+                "価格" not in combined
+                and "result_price" not in combined
+                and "販売結果" not in combined
+            ):
+                continue
+            if "水産" in combined or "suisan" in combined.lower() or "sui" in name.lower():
+                kind = "Sui"
+            else:
+                kind = "Sei"
+            mod = str(res.get("last_modified") or ds.get("metadata_modified") or "")
+            fallback_date = parse_iso_date(mod) or dt.datetime.now(JST).date().isoformat()
+            seen_urls.add(url)
+            picked.append((kind, url, fallback_date))
+
+    print(f"[DAILY] candidate CSV resources: {len(picked)}", flush=True)
+    for k, u, d in picked[:6]:
+        print(f"[DAILY]   {k} ({d}): {u}", flush=True)
+    return picked[:6]
+
+
 def pick_price(row: list[str], idx: dict[str, int]) -> float | None:
-    if "中値" in idx and idx["中値"] < len(row):
-        val = parse_number(row[idx["中値"]])
-        if val is not None:
-            return val
+    for key in ("中値", "価格", "単価"):
+        if key in idx and idx[key] < len(row):
+            val = parse_number(row[idx[key]])
+            if val is not None:
+                return val
     high = parse_number(row[idx["高値"]]) if "高値" in idx and idx["高値"] < len(row) else None
     low = parse_number(row[idx["安値"]]) if "安値" in idx and idx["安値"] < len(row) else None
     if high is not None and low is not None:
@@ -103,33 +159,49 @@ def pick_price(row: list[str], idx: dict[str, int]) -> float | None:
     return high or low
 
 
-def parse_market_csv(text: str, kind: str) -> dict[str, float]:
+def parse_csv_into(
+    text: str,
+    kind: str,
+    fallback_date: str,
+    buckets: dict[tuple[str, str], list[float]],
+) -> None:
     reader = csv.reader(io.StringIO(text))
     col_idx: dict[str, int] = {}
     current_name = ""
     current_method = ""
-    buckets: dict[str, list[float]] = {}
+    current_date = fallback_date
 
     for raw_row in reader:
         row = [unicodedata.normalize("NFKC", c).strip() for c in raw_row]
         if not any(row):
             continue
 
-        if "品名" in row and any("中値" in c for c in row):
+        if any("品名" in c for c in row) and any(
+            k in c for c in row for k in ("中値", "高値", "価格", "単価")
+        ):
             col_idx = {}
             for i, col in enumerate(row):
-                if col == "品名":
+                if "品名" in col and "品名" not in col_idx:
                     col_idx["品名"] = i
-                elif col == "販売方法":
+                elif "販売方法" in col and "販売方法" not in col_idx:
                     col_idx["販売方法"] = i
-                elif col == "単位":
+                elif col == "単位" and "単位" not in col_idx:
                     col_idx["単位"] = i
-                elif col.startswith("高値"):
+                elif (
+                    ("日付" in col or "年月日" in col or "開市日" in col)
+                    and "日付" not in col_idx
+                ):
+                    col_idx["日付"] = i
+                elif "高値" in col and "高値" not in col_idx:
                     col_idx["高値"] = i
-                elif col.startswith("中値"):
+                elif "中値" in col and "中値" not in col_idx:
                     col_idx["中値"] = i
-                elif col.startswith("安値"):
+                elif "安値" in col and "安値" not in col_idx:
                     col_idx["安値"] = i
+                elif "価格" in col and "価格" not in col_idx:
+                    col_idx["価格"] = i
+                elif "単価" in col and "単価" not in col_idx:
+                    col_idx["単価"] = i
             current_name = ""
             current_method = ""
             continue
@@ -137,15 +209,23 @@ def parse_market_csv(text: str, kind: str) -> dict[str, float]:
         if not col_idx:
             continue
 
+        if "日付" in col_idx and col_idx["日付"] < len(row):
+            parsed_d = parse_iso_date(row[col_idx["日付"]])
+            if parsed_d:
+                current_date = parsed_d
+
         name_i = col_idx["品名"]
         if name_i < len(row) and row[name_i]:
             current_name = row[name_i]
-        if "販売方法" in col_idx and col_idx["販売方法"] < len(row) and row[col_idx["販売方法"]]:
+        if (
+            "販売方法" in col_idx
+            and col_idx["販売方法"] < len(row)
+            and row[col_idx["販売方法"]]
+        ):
             current_method = row[col_idx["販売方法"]]
 
         if not current_name:
             continue
-
         if current_method and current_method not in ("相対", "せり・入札"):
             continue
 
@@ -160,31 +240,23 @@ def parse_market_csv(text: str, kind: str) -> dict[str, float]:
                 unit_kg = parsed_unit
 
         per_kg = price / unit_kg
-
         for item_id, (target_kind, aliases) in ITEM_MATCHERS.items():
             if target_kind != kind:
                 continue
             if item_id == "mackerel" and any(
-                f"{prefix}{alias}" in current_name for prefix in ("塩", "干") for alias in aliases
+                f"{prefix}{alias}" in current_name
+                for prefix in ("塩", "干")
+                for alias in aliases
             ):
                 continue
             if any(current_name.startswith(alias) for alias in aliases):
-                buckets.setdefault(item_id, []).append(per_kg)
-
-    return {
-        item_id: round(sum(vals) / len(vals), 1)
-        for item_id, vals in buckets.items()
-        if vals
-    }
-
-
+                buckets.setdefault((item_id, current_date), []).append(per_kg)
 def load_prev_daily_map(prev_dir: Path) -> dict[str, dict[str, float]]:
     seed = load_json_or_none(prev_dir / "regions" / "12.json") or {}
     items = seed.get("items") or {}
     by_item: dict[str, dict[str, float]] = {}
     for item_id in ITEM_MATCHERS:
-        raw_points = (items.get(item_id) or {}).get("dailyHistory") or []
-        for p in raw_points:
+        for p in (items.get(item_id) or {}).get("dailyHistory") or []:
             if (
                 isinstance(p, dict)
                 and isinstance(p.get("date"), str)
@@ -193,75 +265,6 @@ def load_prev_daily_map(prev_dir: Path) -> dict[str, dict[str, float]]:
                 by_item.setdefault(item_id, {})[p["date"][:10]] = float(p["priceYen"])
     return by_item
 
-
-def collect_daily_series(
-    today: dt.date,
-    prev_by_item: dict[str, dict[str, float]],
-) -> tuple[dict[str, list[dict]], str | None]:
-    by_item: dict[str, dict[str, float]] = {
-        k: dict(v) for k, v in prev_by_item.items()
-    }
-    known_dates = {d for m in by_item.values() for d in m.keys()}
-    consecutive_net_errors = 0
-
-    for offset in range(MAX_DAYS_BACK):
-        day = today - dt.timedelta(days=offset)
-        iso = day.isoformat()
-        if offset >= RECHECK_RECENT_DAYS and iso in known_dates:
-            continue
-
-        ym = day.strftime("%Y%m")
-        ymd = day.strftime("%Y%m%d")
-        print(f"[DAILY] checking {iso}...", flush=True)
-
-        sei_text, sei_err = fetch_market_csv(ym, ymd, "Sei", SEI_FILE)
-        sui_text, sui_err = fetch_market_csv(ym, ymd, "Sui", SUI_FILE)
-
-        if sei_err and sui_err:
-            consecutive_net_errors += 1
-            if consecutive_net_errors >= 2:
-                print("[DAILY] aborting due to consecutive network errors", flush=True)
-                break
-            continue
-        consecutive_net_errors = 0
-
-        if not sei_text and not sui_text:
-            continue
-
-        day_prices: dict[str, float] = {}
-        if sei_text:
-            day_prices.update(parse_market_csv(sei_text, "Sei"))
-        if sui_text:
-            day_prices.update(parse_market_csv(sui_text, "Sui"))
-
-        for item_id, price in day_prices.items():
-            by_item.setdefault(item_id, {})[iso] = price
-
-    series: dict[str, list[dict]] = {}
-    all_dates: list[str] = []
-    for item_id, date_map in by_item.items():
-        if not date_map:
-            continue
-        picked = sorted(date_map.keys())[-KEEP_DAILY_POINTS:]
-        all_dates.extend(picked)
-        series[item_id] = [
-            {"date": d, "priceYen": date_map[d]} for d in picked
-        ]
-
-    latest_date = max(all_dates) if all_dates else None
-    return series, latest_date
-
-def fetch_market_csv(ym: str, ymd: str, kind: str, filename: str) -> tuple[str | None, bool]:
-    last_err = False
-    for base in BASE_URLS:
-        text, is_err = fetch_csv_text(f"{base}/{ym}/{ymd}/{kind}/{filename}")
-        if text is not None:
-            return text, False
-        if not is_err:
-            # 404（休市日など）は同じホストで返ってきたので別スキームは試さない
-            return None, False
-        last_err = True
-    return None, last_err
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -276,13 +279,37 @@ def main() -> None:
         print(f"[WARN] regions dir not found: {regions_dir}", file=sys.stderr)
         return
 
-    today = dt.datetime.now(JST).date()
-    prev_by_item = load_prev_daily_map(prev_dir)
-    daily_series, latest_date = collect_daily_series(today, prev_by_item)
+    by_item = load_prev_daily_map(prev_dir)
+    buckets: dict[tuple[str, str], list[float]] = {}
+
+    for kind, url, fallback_date in discover_csv_resources():
+        raw = http_get_bytes(url)
+        if not raw:
+            continue
+        text = decode_csv(raw)
+        if text:
+            parse_csv_into(text, kind, fallback_date, buckets)
+
+    for (item_id, iso_date), vals in buckets.items():
+        if vals:
+            by_item.setdefault(item_id, {})[iso_date] = round(sum(vals) / len(vals), 1)
+
+    daily_series: dict[str, list[dict]] = {}
+    all_dates: list[str] = []
+    for item_id, date_map in by_item.items():
+        if not date_map:
+            continue
+        picked = sorted(date_map.keys())[-KEEP_DAILY_POINTS:]
+        all_dates.extend(picked)
+        daily_series[item_id] = [
+            {"date": d, "priceYen": date_map[d]} for d in picked
+        ]
+
     if not daily_series:
         print("[WARN] daily market data empty; skipping merge", file=sys.stderr)
         return
 
+    latest_date = max(all_dates)
     for path in sorted(regions_dir.glob("*.json")):
         data = load_json_or_none(path)
         if not data:
@@ -301,14 +328,17 @@ def main() -> None:
 
     meta_path = out_dir / "meta.json"
     meta = load_json_or_none(meta_path)
-    if meta and latest_date:
+    if meta:
         meta.setdefault("sourcesAsOf", {})["produceDaily"] = latest_date
         meta_path.write_text(
             json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
 
-    print(f"[DAILY] merged {len(daily_series)} items (latest={latest_date})")
+    print(
+        f"[DAILY] merged {len(daily_series)} items (latest={latest_date})",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
