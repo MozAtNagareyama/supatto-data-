@@ -56,6 +56,12 @@ jobs:
           TZ: Asia/Tokyo
         run: |
           python scripts/build_data.py --prev-dir prev_public --out-dir public
+
+      - name: Update Tokyo wholesale daily history
+        env:
+          TZ: Asia/Tokyo
+        run: |
+          python3 scripts/update_daily_market.py --prev-dir prev_public --out-dir public
           
       - name: Validate generated market JSON
         id: check_data
