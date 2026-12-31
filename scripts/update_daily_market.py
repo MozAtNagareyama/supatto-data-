@@ -38,10 +38,10 @@ ITEM_MATCHERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "salmon": ("Sui", ("さけ", "サケ", "鮭", "しろさけ", "ぎんざけ")),
 }
 
-MAX_DAYS_BACK = 45
-RECHECK_RECENT_DAYS = 3
+MAX_DAYS_BACK = 14
+RECHECK_RECENT_DAYS = 2
 KEEP_DAILY_POINTS = 30
-TIMEOUT_SEC = 15
+TIMEOUT_SEC = 5
 
 
 def load_json_or_none(path: Path) -> dict | None:
@@ -54,22 +54,26 @@ def load_json_or_none(path: Path) -> dict | None:
         return None
 
 
-def fetch_csv_text(url: str) -> str | None:
+def fetch_csv_text(url: str) -> tuple[str | None, bool]:
+    """戻り値: (本文またはNone, 通信障害で打ち切るべきか)."""
     req = urllib.request.Request(url, headers={"User-Agent": "SupattoDataBot/1.3"})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
             if not (200 <= resp.status < 300):
-                return None
+                return None, False
             raw = resp.read()
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
-        return None
+    except urllib.error.HTTPError:
+        return None, False
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print(f"[DAILY] network error: {url} ({exc})", flush=True)
+        return None, True
 
     for enc in ("cp932", "utf-8-sig", "utf-8"):
         try:
-            return raw.decode(enc)
+            return raw.decode(enc), False
         except UnicodeDecodeError:
             continue
-    return None
+    return None, False
 
 
 def parse_number(cell: str) -> float | None:
@@ -194,6 +198,7 @@ def collect_daily_series(
         k: dict(v) for k, v in prev_by_item.items()
     }
     known_dates = {d for m in by_item.values() for d in m.keys()}
+    consecutive_net_errors = 0
 
     for offset in range(MAX_DAYS_BACK):
         day = today - dt.timedelta(days=offset)
@@ -203,8 +208,19 @@ def collect_daily_series(
 
         ym = day.strftime("%Y%m")
         ymd = day.strftime("%Y%m%d")
-        sei_text = fetch_csv_text(f"{BASE_URL}/{ym}/{ymd}/Sei/{SEI_FILE}")
-        sui_text = fetch_csv_text(f"{BASE_URL}/{ym}/{ymd}/Sui/{SUI_FILE}")
+        print(f"[DAILY] checking {iso}...", flush=True)
+
+        sei_text, sei_err = fetch_csv_text(f"{BASE_URL}/{ym}/{ymd}/Sei/{SEI_FILE}")
+        sui_text, sui_err = fetch_csv_text(f"{BASE_URL}/{ym}/{ymd}/Sui/{SUI_FILE}")
+
+        if sei_err and sui_err:
+            consecutive_net_errors += 1
+            if consecutive_net_errors >= 2:
+                print("[DAILY] aborting due to consecutive network errors", flush=True)
+                break
+            continue
+        consecutive_net_errors = 0
+
         if not sei_text and not sui_text:
             continue
 
