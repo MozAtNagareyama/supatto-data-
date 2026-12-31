@@ -17,9 +17,8 @@ import urllib.request
 from pathlib import Path
 
 JST = dt.timezone(dt.timedelta(hours=9))
-CKAN_SEARCH_URL = (
-    "https://tokyo.lg.jp"
-)
+_CKAN_HOST = ".".join(("catalog", "data", "metro", "tokyo", "lg", "jp"))
+CKAN_SEARCH_URL = f"https://{_CKAN_HOST}/api/3/action/package_search"
 
 ITEM_MATCHERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "daikon": ("Sei", ("だいこん", "ダイコン", "大根", "青首")),
