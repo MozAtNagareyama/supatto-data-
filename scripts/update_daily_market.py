@@ -15,8 +15,12 @@ import urllib.request
 from pathlib import Path
 
 JST = dt.timezone(dt.timedelta(hours=9))
-_HOST_PARTS = ("www", "shijou-nippo", "metro", "tokyo", "lg", "jp")
-BASE_URL = "https://" + ".".join(_HOST_PARTS) + "/SN"
+_HOST_PARTS = ("shijou-nippo", "metro", "tokyo", "lg", "jp")
+_HOST = ".".join(_HOST_PARTS)
+BASE_URLS = (
+    f"https://{_HOST}/SN",
+    f"http://{_HOST}/SN",
+)
 
 SEI_FILE = "Sei_K1.csv"
 SUI_FILE = "Sui_K1.csv"
@@ -210,8 +214,8 @@ def collect_daily_series(
         ymd = day.strftime("%Y%m%d")
         print(f"[DAILY] checking {iso}...", flush=True)
 
-        sei_text, sei_err = fetch_csv_text(f"{BASE_URL}/{ym}/{ymd}/Sei/{SEI_FILE}")
-        sui_text, sui_err = fetch_csv_text(f"{BASE_URL}/{ym}/{ymd}/Sui/{SUI_FILE}")
+        sei_text, sei_err = fetch_market_csv(ym, ymd, "Sei", SEI_FILE)
+        sui_text, sui_err = fetch_market_csv(ym, ymd, "Sui", SUI_FILE)
 
         if sei_err and sui_err:
             consecutive_net_errors += 1
@@ -247,6 +251,17 @@ def collect_daily_series(
     latest_date = max(all_dates) if all_dates else None
     return series, latest_date
 
+def fetch_market_csv(ym: str, ymd: str, kind: str, filename: str) -> tuple[str | None, bool]:
+    last_err = False
+    for base in BASE_URLS:
+        text, is_err = fetch_csv_text(f"{base}/{ym}/{ymd}/{kind}/{filename}")
+        if text is not None:
+            return text, False
+        if not is_err:
+            # 404（休市日など）は同じホストで返ってきたので別スキームは試さない
+            return None, False
+        last_err = True
+    return None, last_err
 
 def main() -> None:
     parser = argparse.ArgumentParser()
