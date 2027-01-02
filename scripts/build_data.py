@@ -80,6 +80,11 @@ def apply_tokyo_weekly_overlay(
         if category not in WEEKLY_OVERLAY_CATEGORIES:
             continue
         item_id = item.get("id") or item.get("itemId")
+        prev_item = (
+            prev_items.get(item_id)
+            if isinstance(prev_items.get(item_id), dict)
+            else None
+        )
         w = weekly_items.get(item_id)
         if isinstance(w, dict):
             for key in ("trend", "forecastPct", "arrivalSurge"):
@@ -88,9 +93,22 @@ def apply_tokyo_weekly_overlay(
             as_of = w.get("asOf") or _pick_weekly_as_of(weekly_default_as_of, category)
             if isinstance(as_of, str) and as_of:
                 item["weeklyAsOf"] = as_of
-        elif item_id in prev_items and isinstance(prev_items[item_id], dict):
-            prev_item = prev_items[item_id]
-            for key in ("trend", "forecastPct", "arrivalSurge", "weeklyAsOf"):
+            if category == "fish":
+                weekly_history = merge_weekly_history(
+                    prev_item,
+                    as_of,
+                    w.get("priceIndex"),
+                )
+                if weekly_history:
+                    item["weeklyHistory"] = weekly_history
+        elif prev_item is not None:
+            for key in (
+                "trend",
+                "forecastPct",
+                "arrivalSurge",
+                "weeklyAsOf",
+                "weeklyHistory",
+            ):
                 if key in prev_item:
                     item[key] = prev_item[key]
                     
@@ -270,6 +288,34 @@ def merge_monthly_history(
         for ym in sorted(by_month.keys())[-limit:]
     ]
 
+def merge_weekly_history(
+    prev_item: dict | None,
+    date_str: str | None,
+    price_yen: float | int | None,
+    limit: int = 12,
+) -> list[dict]:
+    by_date: dict[str, float] = {}
+
+    for point in (prev_item or {}).get("weeklyHistory") or []:
+        if (
+            isinstance(point, dict)
+            and isinstance(point.get("date"), str)
+            and len(point["date"]) >= 10
+            and isinstance(point.get("priceYen"), (int, float))
+        ):
+            by_date[point["date"][:10]] = round(float(point["priceYen"]), 2)
+
+    if (
+        isinstance(date_str, str)
+        and len(date_str) >= 10
+        and isinstance(price_yen, (int, float))
+    ):
+        by_date[date_str[:10]] = round(float(price_yen), 2)
+
+    return [
+        {"date": d, "priceYen": by_date[d]}
+        for d in sorted(by_date.keys())[-limit:]
+    ]
 
 def normalize_retail_as_of(val: str) -> str:
     m = re.match(r"^(\d{4})00(\d{2})", val)
@@ -407,6 +453,13 @@ def main() -> None:
                     entry.get("priceYen"),
                     entry.get("history"),
                 )
+                weekly_history = merge_weekly_history(
+                    prev_items.get(item_id),
+                    entry.get("asOf"),
+                    entry.get("priceYen"),
+                )
+                if weekly_history:
+                    entry["weeklyHistory"] = weekly_history
             elif item_id in region_retail:
                 entry = dict(region_retail[item_id])
                 entry["history"] = merge_monthly_history(
