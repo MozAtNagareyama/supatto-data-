@@ -19,7 +19,6 @@ WEEK_ROW_RE = re.compile(
     r".{0,40}?もも肉前週比.{0,20}?(?:高|安|変わらず)\s*([0-9]+(?:\.[0-9]{1,2})?)\s*円"
     r".{0,30}?むね肉前週比.{0,20}?(?:高|安|変わらず)\s*([0-9]+(?:\.[0-9]{1,2})?)\s*円"
 )
-YEAR_RE = re.compile(r"(20\d{2})\s*年")
 
 
 def _fetch_html() -> str:
@@ -65,10 +64,6 @@ def _resolve_end_date(
 def fetch_chicken_weekly() -> dict[str, dict]:
     plain = _fetch_html()
     ref_today = dt.date.today()
-    if m_year:
-        parsed_year = int(m_year.group(1))
-        if abs(parsed_year - ref_today.year) <= 1:
-            ref_today = ref_today.replace(year=parsed_year)
 
     thigh_by_date: dict[str, float] = {}
     breast_by_date: dict[str, float] = {}
