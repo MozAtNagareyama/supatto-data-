@@ -14,6 +14,7 @@ USER_AGENT = "SupattoDataBuilder/1.3"
 
 ITEM_PATTERNS: dict[str, tuple[int, str]] = {
     "pork_domestic": (21, "ロース"),
+    "beef_domestic": (87, "かたロース"),
 }
 
 PERIOD_END_RE = re.compile(
