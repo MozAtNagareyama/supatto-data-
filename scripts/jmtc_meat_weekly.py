@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import unicodedata
 import urllib.request
 from html import unescape
 
@@ -16,9 +17,10 @@ ITEM_PATTERNS: dict[str, tuple[int, str]] = {
 }
 
 PERIOD_END_RE = re.compile(
-    r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日[^0-9]{0,8}から\s*"
-    r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*まで"
+    r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日.{0,30}?から\s*"
+    r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
 )
+
 
 def _fetch_html(pattern_id: int) -> str:
     url = f"https://{_JMTC_HOST}/KohyoDaySvl?root=souba&CENCD=1&patternID={pattern_id}"
@@ -33,7 +35,10 @@ def _fetch_html(pattern_id: int) -> str:
     text = raw.decode("cp932", errors="ignore")
     if "円" not in text:
         text = raw.decode("utf-8", errors="replace")
-    return re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", text)))
+    no_comments = re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL)
+    stripped = unescape(re.sub(r"<[^>]+>", " ", no_comments))
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", stripped))
+
 
 def fetch_meat_weekly() -> dict[str, dict]:
     results: dict[str, dict] = {}
@@ -41,7 +46,9 @@ def fetch_meat_weekly() -> dict[str, dict]:
         plain = _fetch_html(pattern_id)
         m_period = PERIOD_END_RE.search(plain)
         if not m_period:
-            print(f"[WARN] jmtc period not matched for {item_id}: {plain[:160]}")
+            idx = plain.find("年")
+            snippet = plain[max(0, idx - 20) : idx + 100] if idx != -1 else plain[:160]
+            print(f"[WARN] jmtc period not matched for {item_id}: {snippet}")
             continue
         as_of = (
             f"{int(m_period.group(4)):04d}-"
@@ -54,7 +61,9 @@ def fetch_meat_weekly() -> dict[str, dict]:
             plain,
         )
         if not m_cut:
-            print(f"[WARN] jmtc cut not matched for {item_id}: {plain[:160]}")
+            idx = plain.find(cut_name)
+            snippet = plain[max(0, idx - 10) : idx + 100] if idx != -1 else plain[:160]
+            print(f"[WARN] jmtc cut not matched for {item_id}: {snippet}")
             continue
         trimmed_avg = float(m_cut.group(4).replace(",", ""))
         if 100.0 <= trimmed_avg <= 20000.0:
