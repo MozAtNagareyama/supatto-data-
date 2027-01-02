@@ -12,6 +12,7 @@ from estat_retail import fetch_estat_retail
 from jmtc_meat_weekly import fetch_meat_weekly
 from jz_tamago_egg import fetch_egg_market
 from maff_rice_weekly import fetch_rice_weekly
+from shokucho_chicken_weekly import fetch_chicken_weekly
 from tokyo_market_weekly import fetch_tokyo_weekly
 
 
