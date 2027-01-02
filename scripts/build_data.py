@@ -9,9 +9,11 @@ from pathlib import Path
 
 from enecho_fuel import fetch_enecho_fuel
 from estat_retail import fetch_estat_retail
+from jmtc_meat_weekly import fetch_meat_weekly
 from jz_tamago_egg import fetch_egg_market
 from maff_rice_weekly import fetch_rice_weekly
 from tokyo_market_weekly import fetch_tokyo_weekly
+
 
 KANTO_REGION_CODES = {"08", "09", "10", "11", "12", "13", "14"}
 JST = dt.timezone(dt.timedelta(hours=9))
@@ -441,6 +443,17 @@ def main() -> None:
         print("[WARN] maff_rice_weekly failed, keeping previous values:", exc)
     if rice_weekly and rice_weekly.get("asOf"):
         sources_as_of["riceWeekly"] = rice_weekly["asOf"]
+
+    meat_weekly: dict = {}
+    try:
+        meat_weekly = fetch_meat_weekly()
+    except Exception as exc:
+        print("[WARN] jmtc_meat_weekly failed, keeping previous values:", exc)
+    if meat_weekly:
+        latest_meat = max(
+            v["asOf"] for v in meat_weekly.values() if isinstance(v.get("asOf"), str)
+        )
+        sources_as_of["meatDaily"] = latest_meat
     
     meta = {
         "schemaVersion": "1.3",
@@ -536,6 +549,25 @@ def main() -> None:
                     entry["weeklyHistory"] = merged_rice["weeklyHistory"]
                 elif prev_rice and prev_rice.get("weeklyHistory"):
                     entry["weeklyHistory"] = prev_rice["weeklyHistory"]
+
+            if item_id in meat_weekly or (
+                category == "meat"
+                and isinstance(prev_items.get(item_id), dict)
+                and prev_items[item_id].get("weeklyHistory")
+            ):
+                prev_meat = (
+                    prev_items.get(item_id)
+                    if isinstance(prev_items.get(item_id), dict)
+                    else None
+                )
+                mw = meat_weekly.get(item_id) or {}
+                meat_as_of = mw.get("asOf") or (prev_meat or {}).get("weeklyAsOf")
+                meat_price = mw.get("priceYen")
+                if isinstance(meat_as_of, str) and meat_as_of:
+                    entry["weeklyAsOf"] = meat_as_of
+                meat_hist = merge_weekly_history(prev_meat, meat_as_of, meat_price)
+                if meat_hist:
+                    entry["weeklyHistory"] = meat_hist
             
             items_payload[item_id] = entry
 
