@@ -51,14 +51,19 @@ def _resolve_end_date(
     elif start_month == 12 and end_month == 1 and today.month == 12:
         year += 1
     try:
-        return dt.date(year, end_month, end_day)
+        candidate = dt.date(year, end_month, end_day)
     except ValueError:
         return None
+    if candidate > today + dt.timedelta(days=7):
+        try:
+            candidate = candidate.replace(year=candidate.year - 1)
+        except ValueError:
+            return None
+    return candidate
 
 
 def fetch_chicken_weekly() -> dict[str, dict]:
     plain = _fetch_html()
-    m_year = YEAR_RE.search(plain)
     ref_today = dt.date.today()
     if m_year:
         parsed_year = int(m_year.group(1))
