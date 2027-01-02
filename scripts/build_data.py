@@ -450,6 +450,12 @@ def main() -> None:
         meat_weekly = fetch_meat_weekly()
     except Exception as exc:
         print("[WARN] jmtc_meat_weekly failed, keeping previous values:", exc)
+    try:
+        chicken_weekly = fetch_chicken_weekly()
+        if chicken_weekly:
+            meat_weekly.update(chicken_weekly)
+    except Exception as exc:
+        print("[WARN] shokucho_chicken_weekly failed, keeping previous values:", exc)
     if meat_weekly:
         latest_meat = max(
             v["asOf"] for v in meat_weekly.values() if isinstance(v.get("asOf"), str)
@@ -563,12 +569,19 @@ def main() -> None:
                 )
                 mw = meat_weekly.get(item_id) or {}
                 meat_as_of = mw.get("asOf") or (prev_meat or {}).get("weeklyAsOf")
-                meat_price = mw.get("priceYen")
                 if isinstance(meat_as_of, str) and meat_as_of:
                     entry["weeklyAsOf"] = meat_as_of
-                meat_hist = merge_weekly_history(prev_meat, meat_as_of, meat_price)
-                if meat_hist:
-                    entry["weeklyHistory"] = meat_hist
+                meat_points = mw.get("points") or []
+                if meat_points:
+                    merged_meat = prev_meat
+                    for pt in meat_points:
+                        hist = merge_weekly_history(merged_meat, pt["date"], pt["priceYen"])
+                        merged_meat = {"weeklyHistory": hist}
+                    entry["weeklyHistory"] = merged_meat["weeklyHistory"]
+                else:
+                    meat_hist = merge_weekly_history(prev_meat, meat_as_of, mw.get("priceYen"))
+                    if meat_hist:
+                        entry["weeklyHistory"] = meat_hist
             
             items_payload[item_id] = entry
 
