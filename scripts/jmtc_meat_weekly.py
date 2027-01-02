@@ -41,6 +41,7 @@ def fetch_meat_weekly() -> dict[str, dict]:
         plain = _fetch_html(pattern_id)
         m_period = PERIOD_END_RE.search(plain)
         if not m_period:
+            print(f"[WARN] jmtc period not matched for {item_id}: {plain[:160]}")
             continue
         as_of = (
             f"{int(m_period.group(4)):04d}-"
@@ -53,6 +54,7 @@ def fetch_meat_weekly() -> dict[str, dict]:
             plain,
         )
         if not m_cut:
+            print(f"[WARN] jmtc cut not matched for {item_id}: {plain[:160]}")
             continue
         trimmed_avg = float(m_cut.group(4).replace(",", ""))
         if 100.0 <= trimmed_avg <= 20000.0:
