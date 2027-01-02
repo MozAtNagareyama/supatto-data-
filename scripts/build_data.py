@@ -504,6 +504,14 @@ def main() -> None:
             entry.setdefault("category", category)
             entry.setdefault("hasDaily", has_daily)
 
+            prev_entry = prev_items.get(item_id)
+            if (
+                not entry.get("dailyHistory")
+                and isinstance(prev_entry, dict)
+                and prev_entry.get("dailyHistory")
+            ):
+                entry["dailyHistory"] = prev_entry["dailyHistory"]
+
             if item_id == "egg":
                 prev_egg = prev_items.get("egg") if isinstance(prev_items.get("egg"), dict) else None
                 egg_as_of = (egg_market or {}).get("asOf") or (prev_egg or {}).get("weeklyAsOf")
