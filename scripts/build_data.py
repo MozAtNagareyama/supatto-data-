@@ -10,6 +10,7 @@ from pathlib import Path
 from enecho_fuel import fetch_enecho_fuel
 from estat_retail import fetch_estat_retail
 from jz_tamago_egg import fetch_egg_market
+from maff_rice_weekly import fetch_rice_weekly
 from tokyo_market_weekly import fetch_tokyo_weekly
 
 KANTO_REGION_CODES = {"08", "09", "10", "11", "12", "13", "14"}
@@ -433,6 +434,14 @@ def main() -> None:
         if resolved_weekly_as_of:
             sources_as_of["vegetableWeekly"] = resolved_weekly_as_of
 
+    rice_weekly = None
+    try:
+        rice_weekly = fetch_rice_weekly()
+    except Exception as exc:
+        print("[WARN] maff_rice_weekly failed, keeping previous values:", exc)
+    if rice_weekly and rice_weekly.get("asOf"):
+        sources_as_of["riceWeekly"] = rice_weekly["asOf"]
+    
     meta = {
         "schemaVersion": "1.3",
         "generatedAt": now.isoformat(timespec="seconds"),
@@ -504,6 +513,21 @@ def main() -> None:
                 egg_weekly_history = merge_weekly_history(prev_egg, egg_as_of, egg_price)
                 if egg_weekly_history:
                     entry["weeklyHistory"] = egg_weekly_history
+
+            if item_id == "rice":
+                prev_rice = prev_items.get("rice") if isinstance(prev_items.get("rice"), dict) else None
+                rice_points = (rice_weekly or {}).get("points") or []
+                rice_as_of = (rice_weekly or {}).get("asOf") or (prev_rice or {}).get("weeklyAsOf")
+                if isinstance(rice_as_of, str) and rice_as_of:
+                    entry["weeklyAsOf"] = rice_as_of
+                if rice_points:
+                    merged_rice = prev_rice
+                    for pt in rice_points:
+                        hist = merge_weekly_history(merged_rice, pt["date"], pt["priceYen"])
+                        merged_rice = {"weeklyHistory": hist}
+                    entry["weeklyHistory"] = merged_rice["weeklyHistory"]
+                elif prev_rice and prev_rice.get("weeklyHistory"):
+                    entry["weeklyHistory"] = prev_rice["weeklyHistory"]
             
             items_payload[item_id] = entry
 
