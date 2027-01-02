@@ -9,6 +9,7 @@ from pathlib import Path
 
 from enecho_fuel import fetch_enecho_fuel
 from estat_retail import fetch_estat_retail
+from jz_tamago_egg import fetch_egg_market
 from tokyo_market_weekly import fetch_tokyo_weekly
 
 KANTO_REGION_CODES = {"08", "09", "10", "11", "12", "13", "14"}
@@ -418,6 +419,15 @@ def main() -> None:
         sources_as_of["retailStats"] = normalize_retail_as_of(str(retail_as_of))
 
     weekly_data = load_tokyo_weekly_safe()
+
+    egg_market = None
+    try:
+        egg_market = fetch_egg_market()
+    except Exception as exc:
+        print("[WARN] jz_tamago_egg failed, keeping previous values:", exc)
+    if egg_market and egg_market.get("asOf"):
+        sources_as_of["poultryEggDaily"] = egg_market["asOf"]
+
     if weekly_data and weekly_data.get("asOf"):
         resolved_weekly_as_of = _pick_weekly_as_of(weekly_data["asOf"], "vegetable")
         if resolved_weekly_as_of:
@@ -484,6 +494,17 @@ def main() -> None:
             entry.setdefault("id", item_id)
             entry.setdefault("category", category)
             entry.setdefault("hasDaily", has_daily)
+
+            if item_id == "egg":
+                prev_egg = prev_items.get("egg") if isinstance(prev_items.get("egg"), dict) else None
+                egg_as_of = (egg_market or {}).get("asOf") or (prev_egg or {}).get("weeklyAsOf")
+                egg_price = (egg_market or {}).get("priceYen")
+                if isinstance(egg_as_of, str) and egg_as_of:
+                    entry["weeklyAsOf"] = egg_as_of
+                egg_weekly_history = merge_weekly_history(prev_egg, egg_as_of, egg_price)
+                if egg_weekly_history:
+                    entry["weeklyHistory"] = egg_weekly_history
+            
             items_payload[item_id] = entry
 
         region_doc = {
